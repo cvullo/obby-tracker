@@ -424,6 +424,7 @@ def post(path, b):
                 if i is None: t["nets"].append(new)
                 else: t["nets"][int(i)] = new
             if "drop_net" in b: S.remember(t["id"], "removed net"); t["nets"].pop(int(b["drop_net"]))
+            if "drop_skip" in b: t["skips"].pop(int(b["drop_skip"]))
             if "undo" in b: S.undo_last(t["id"])
         elif path == "/api/tower/new":
             S.new_tower(str(b["name"])[:80] or "New tower")

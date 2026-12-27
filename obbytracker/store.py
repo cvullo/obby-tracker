@@ -83,6 +83,8 @@ FLUKE = .4              # how much of an average floor you have to get past your
 
 def floor_colors(t):
     """The colors the game gives this tower's floors, if they're known"""
+    n = sorted(f["n"] for f in t["floors"] if f["start"] is not None)
+    if n != list(range(1, len(n) + 1)): return None      # with a gap in the marks they don't line up
     g = badges.TEA.get(badges.key(t["name"])) if t.get("game", "tea") == "tea" else None; return tracker.floor_lab(g.get("fc")) if g else None
 
 
@@ -334,12 +336,24 @@ class Store:
         t, r = self.db["towers"][tid], self.route(tid); st = self.starts(tid); k = [len(r.own) // 50, *st]; have = t.get("checked")       # kept, so it isn't worked out again with every start
         if not have or have[0] != k: have = t["checked"] = [k, r.mixed(st, floor_colors(t))]
         out = list(have[1]); o = t.get("odd")
-        if o and not out: out = [dict(a=o["a"], b=o["b"], floor=max(1, bisect.bisect_right(st, o["a"] + .5)), like=None, secs=o["secs"])]
+        if o and not out and (o.get("sure") or o.get("n", 1) >= 3): out = [dict(a=o["a"], b=o["b"], floor=max(1, bisect.bisect_right(st, o["a"] + .5)), like=None, secs=o["secs"], sure=bool(o.get("sure")))]
         return out
 
-    def odd(self, tid, at, secs):
-        """A run matched places nobody could have been at yet"""
-        t = self.db["towers"][tid]; t["odd"] = dict(a=round(min(at), 1), b=round(max(at), 1), secs=round(secs)); self.save()
+    def odd(self, tid, at, secs, sure, run):
+        """A run matched places nobody could have been at yet. sure: the floor there had the color of a lower one. Otherwise it could be a skip, so it takes three runs"""
+        t = self.db["towers"][tid]; o = t.get("odd") or {}; runs = list(dict.fromkeys(o.get("runs", []) + [run]))[-9:]
+        t["odd"] = dict(a=round(min(at), 1), b=round(max(at), 1), secs=round(secs), sure=sure or bool(o.get("sure")), runs=runs, n=len(runs)); self.save()
+
+    def skip(self, tid, a, b, sure):
+        """You skipped from a to b. Next time that's believed right away"""
+        L = self.db["towers"][tid].setdefault("skips", []); x = next((x for x in L if abs(x["a"] - a) < 5 and abs(x["b"] - b) < 6), None)
+        if x: x["n"] += 1; x["sure"] = x["sure"] or sure
+        else: L.append(dict(a=round(a, 1), b=round(b, 1), n=1, sure=sure))
+        self.save()
+
+    def follow(self, tid, zero):
+        """Ready to follow a run in this tower. zero: when its timer was at 0"""
+        t = self.db["towers"][tid]; w = tracker.Follow(self.nets(tid), self.starts(tid)); w.zero, w.F, w.skips = zero, floor_colors(t), [(x["a"], x["b"]) for x in t.get("skips", [])]; return w
 
     def redo(self, tid, on):
         """Throw a tower's data away and learn it again. The old data stays until the new climb is learned, so everything you marked can move over"""
@@ -357,6 +371,7 @@ class Store:
             x.pop("g", None)
         for x in t["nets"]: x["at"] = [to(v) for v in x["at"]]; x["g"] = None
         if t["pb"]: t["pb"]["pos"] = to(t["pb"]["pos"])
+        t["skips"] = [dict(x, a=to(x["a"]), b=to(x["b"])) for x in t.get("skips", []) if x["sure"]]
         t["ok_drops"] = [[to(a), to(b)] for a, b in t["ok_drops"]]; self.undo.pop(tid, None)
         for x in self.db["fails"].values():
             if x["tower"] == tid:
@@ -375,8 +390,9 @@ class Store:
 
     def impossible(self):
         """Fails and heights nobody could have reached that early in a run came from wrong tower data. They stop counting"""
-        n = 0; most = lambda s: tracker.PACE[1] + tracker.PACE[0] * max(0, s)
+        n = 0
         for r in self.db["runs"].values():
+            more = sum(x["b"] - x["a"] for x in self.db["towers"].get(r["tower"], {}).get("skips", []) if x["sure"]); most = lambda s, more=more: more + tracker.PACE[1] + tracker.PACE[0] * max(0, s)
             keep = [x for x in r["line"] if x[1] <= most(x[0])]; F = [f for f in self.db["fails"].values() if f["run"] == r["id"]]; bad = [f for f in F if not f["hidden"] and f["pos"] > most(f["t"] - r["t0"])]
             for f in bad: f["hidden"] = True; n += 1
             if bad or len(keep) < len(r["line"]): r["line"] = keep; r["best"] = max([x[1] for x in keep] + [f["pos"] for f in F if not f["hidden"]], default=0)
@@ -793,7 +809,7 @@ class Store:
             new = self.route(t).copy(); had = new.own.end; tracker.learn(new, fs, r["end"] == "reset")
             with self.lock: self.routes[t] = new; self.save_route(t)
             progress((i + .6) / len(runs) * .9, "Looking for fails")
-            w = tracker.Follow(self.nets(t), self.starts(t)); w.zero = r["off"]
+            w = self.follow(t, r["off"])
             for f in fs: w.step(f["t"], f["feat"], new, f.get("go"), f["idle"], f.get("jpg") or b"")
             found = tracker.trust(w.fails(True), had)
             with self.lock:
