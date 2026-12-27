@@ -12,6 +12,7 @@ If Windows says it doesn't know Obby Tracker.exe, double-click Start.bat instead
 
 Record full screen, at any resolution, with the run timer visible.
 LIVE TRACKING: leave the program open and play. It follows you while Roblox is the window you're in.
-It looks at the screen like a recorder does. It never touches Roblox.
+It looks at the screen like a recorder does, and notes when you press the climbing keys while you're in Roblox
+(you can turn that off in Settings). It never touches Roblox.
 Updates: when there's a new version, a button shows up at the top left of the program. Press it and it installs itself and restarts,
-never in the middle of a run. The "data" folder is yours and stays: your fails, clips and settings are never sent anywhere.
+never in the middle of a run. The "data" folder is yours and stays: your keys, fails, clips and settings are never sent anywhere.
