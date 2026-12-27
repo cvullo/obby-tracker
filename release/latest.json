@@ -1,7 +1,7 @@
 {
- "version": "0.36",
- "build": 30,
- "file": "Obby-Tracker-b30.zip",
- "sha256": "24fa543b0a9d4adf9adda59f5b4e55fa62779b18f806ceb7c5bdb2d694ad4229",
- "notes": "- Fixes tracking on PCs where the graphics card couldn't record clips the usual way. Tracking never stops because of clips now\n- Reads the tower's name under the timer directly, so it knows the tower within a few seconds\n- A fall only counts after it has seen you climb for a few seconds\n- All jumps are recognized again in The Eternal Abyss and never count as runs\n- Closing the program during an all jump no longer loses it\n- The box at the top left has a Done button while you're all jumping, and it says when it isn't learning\n- Adding a tower asks for its short name, like ToTW"
+ "version": "0.37",
+ "build": 31,
+ "file": "Obby-Tracker-b31.zip",
+ "sha256": "1fc3d421f51bfdb4d0001dc354de08ff74d4459cbadc298c61dece5fe241fd2c",
+ "notes": "- Reworked the whole UI. Every section is its own block now, with pictures of the tower and the jumps you fell on\n- The tower is drawn down the side, with your PB and your fails on it. Click a floor to only see its fails\n- More color: every reason, floor and kind of number has its own\n- New font, plus a setting for the font of the titles\n- Fixed the program sometimes not starting after it was closed in the middle of a run"
 }
