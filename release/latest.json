@@ -1,7 +1,7 @@
 {
- "version": "0.39",
- "build": 33,
- "file": "Obby-Tracker-b33.zip",
- "sha256": "9e5d50ecaef627378730b82c6c8bfc104b8d8c72423bbf8dfbd01e9ee5f1a8fe",
- "notes": "- Skips work now, even ones past a whole floor. It checks the color of the floor you landed on, usually within a second or two\n- It remembers your skips. They're listed in Tower data\n- A skip no longer sets off the warning about messed up tower data"
+ "version": "0.40",
+ "build": 34,
+ "file": "Obby-Tracker-b34.zip",
+ "sha256": "17678024630547207ada5904f40732f16120333e37e927a7bc8522b5544e44f5",
+ "notes": "- Towers with similar or unknown floor colors work better. It no longer needs the colors to tell a skip from messed up tower data\n- New ground past what it knows only gets learned once a second run climbs the same way, so one fall can't mess up a tower's data. All jumps still count right away\n- CTT towers use their floor colors, for the 28 that have them"
 }
