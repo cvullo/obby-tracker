@@ -144,7 +144,9 @@ class Live:
             self.finder = Windows()
         if WIN: self.keys = keys.Keys(lambda: self.focused and self.S.settings["guess"] and self.S.settings["keys"] != "screen")
         for x in os.listdir(self.pend):              # left over from being closed halfway
-            if x.endswith(".ts") and not os.path.exists(os.path.join(self.pend, x + ".json")): os.remove(os.path.join(self.pend, x))
+            if x.endswith(".ts") and not os.path.exists(os.path.join(self.pend, x + ".json")):
+                try: os.remove(os.path.join(self.pend, x))
+                except OSError: pass                 # still being read by the copy of the program from before. It goes next time
         try: self.lesson_back()
         except Exception as e: self.say("couldn't pick the lesson up again", repr(e))
         for f in (self.main, self.after): threading.Thread(target=self.guard, args=(f,), daemon=True).start()

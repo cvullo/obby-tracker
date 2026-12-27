@@ -238,7 +238,7 @@ def doing():
         return ("Not learning right now", f"{le['name']}, {mm} seen. {why}", "bad") if n else (f"Ready to learn {le['name']}", "Enter the tower in all jump mode", "mid")
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
     if i == "practice":
-        if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
+        if idle: return "AFK", "Not counted as playtime", "dim"
         r = inf["prun"]
         if r:
             t = L.prac and L.prac["tower"]; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
@@ -247,15 +247,15 @@ def doing():
             if n: q, to, cp = F[-1]; last = "used noclip" if to is None else "back to checkpoint" if cp else f"fell {percent(max(.05, 100 * (q - to) / top))}" if top else f"fell {round(q - to)}s"
             if r["over"] == "top": return f"Got to the top from {f(r['a'])}", f"{nth(r['n'] + 1)} run from here", "good", f"{n or 'No'} fail{'s' * (n != 1)}"
             return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at floor {S.floor(S.db['towers'][t], q)}, {f(q)}: {last}" if n else "No fails"
-        if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
+        if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "No data for this tower yet", "bad"
         t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
-    if i == "spectating": return "Spectating", "Nothing is counted while you watch someone", "dim"
-    if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts by itself when you enter one", "dim"
+    if i == "spectating": return "Spectating", "Nothing counts while you watch", "dim"
+    if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts when you enter one", "dim"
     if i == "naming": return "New run", "Working out which tower this is", "mid"
-    if i == "untaught": return L.unknown or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
+    if i == "untaught": return L.unknown or "Unknown tower", "No data for this tower yet", "bad"
     if i == "starting": return "Starting", "Getting a picture of Roblox", "dim"
     if i == "tracking" and L.tid in S.db["towers"]:
-        if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
+        if idle: return "AFK", "Not counted as playtime", "dim"
         if latest() is None: return "Tracking " + name(), "No fails yet", "good"
 
 
