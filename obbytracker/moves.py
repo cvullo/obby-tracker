@@ -83,16 +83,47 @@ def body(f):
     return best
 
 
+X0, X1, Y0, Y1 = 200, 440, 60, 300
+_yy, _xx = np.mgrid[Y0:Y1, X0:X1]; _r = np.hypot(_xx - W // 2, _yy - H // 2); MID, AROUND = _r < 48, (_r > 72) & (_r < 118); COLORS = 7 * 14 * 14
+
+
+def colors(f):
+    """The middle of the picture as color numbers"""
+    q = cv2.cvtColor(cv2.GaussianBlur(f[Y0:Y1, X0:X1], (3, 3), 0), cv2.COLOR_BGR2Lab).astype(np.int32)
+    return q[..., 0] // 37 * 196 + np.clip((q[..., 1] - 58) // 10, 0, 13) * 14 + np.clip((q[..., 2] - 58) // 10, 0, 13)
+
+
+def tumbling(C):
+    """C: about two seconds as color numbers. Whatever your avatar looks like: while you're thrown, the camera keeps you in the middle and everything
+    around you goes by. So the colors that stay in the middle and aren't around it are you. Then: does that shape turn wildly and keep its size?"""
+    a = np.array([np.bincount(c[MID], minlength=COLORS) for c in C]); b = np.array([np.bincount(c[AROUND], minlength=COLORS) for c in C])
+    A = a.sum(0) / MID.sum() / len(C); you = (A > .0035) & (A > 5 * b.sum(0) / AROUND.sum() / len(C) + .0005) & ((a > 6).mean(0) > .6)
+    if not you.any(): return False
+    V = []
+    for i, c in enumerate(C):
+        n, lb, st, ce = cv2.connectedComponentsWithStats(cv2.morphologyEx(you[c].astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)))
+        k = max((k for k in range(1, n) if st[k, 4] >= 90 and np.hypot(ce[k][0] + X0 - W / 2, ce[k][1] + Y0 - H / 2) < 45), key=lambda k: st[k, 4], default=None)
+        if k is None: continue
+        x, y, w, h, n = st[k]
+        if n > 4500 or x < 2 or y < 2 or x + w > X1 - X0 - 2 or y + h > Y1 - Y0 - 2: continue
+        py, px = np.nonzero(lb == k); e, v = np.linalg.eigh(np.cov(px, py)); V.append((i, n, float(np.degrees(np.arctan2(v[1, 1], v[0, 1])) % 180), float(np.sqrt(e[1] / max(1e-3, e[0])))))
+    if len(V) < 20: return False
+    d = [abs((q[2] - p[2] + 90) % 180 - 90) for p, q in zip(V, V[1:]) if q[0] - p[0] <= 2]
+    return bool(d and np.mean(np.array(d) > 25) >= .72 and np.std(np.log([v[1] for v in V])) < .55 and np.median([v[3] for v in V]) > 1.25)
+
+
 def flung(src, start, length=6.5, flags=None):
     """Did the character tumble for about two seconds after a fall?"""
     p = subprocess.Popen([ffmpeg(), "-v", "error", "-nostdin", "-threads", "1", "-ss", f"{max(0, start):.2f}", "-t", f"{length:.2f}", "-i", str(src), "-an", "-vf", f"fps={SPIN},scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=FLAGS if flags is None else flags)
-    B = []
+    B, C = [], []
     try:
         while True:
             b = p.stdout.read(W * H * 3)
             if len(b) < W * H * 3: break
-            B.append(body(np.frombuffer(b, np.uint8).reshape(H, W, 3))); v = [(i, x) for i, x in enumerate(B[-TUMBLE:]) if x]
+            f = np.frombuffer(b, np.uint8).reshape(H, W, 3); B.append(body(f)); C = (C + [colors(f)])[-TUMBLE:]
+            if len(C) == TUMBLE and len(B) % 4 == 0 and tumbling(C): return True
+            v = [(i, x) for i, x in enumerate(B[-TUMBLE:]) if x]
             if len(v) < 20: continue
             d = [abs((y[1] - x[1] + 90) % 180 - 90) for (i, x), (j, y) in zip(v, v[1:]) if j - i <= 2]; share = [x[2] for _, x in v]
             if d and np.mean(np.array(d) > 25) >= .78 and np.std(np.log([x[0] for _, x in v])) < .5 and np.std(share) < .13 and np.mean(share) > .08: return True

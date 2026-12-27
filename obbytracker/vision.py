@@ -10,6 +10,7 @@ cv2.setNumThreads(1)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STEP_S = 0.2
+DARK = 32               # out of 255
 _orb = _clahe = None
 
 
@@ -36,7 +37,9 @@ def small_view(frame):
 def fingerprint_small(v):
     """v: the 740x375 view, colour or grey"""
     orb, clahe = _tools()
-    g = clahe.apply(v if v.ndim == 2 else cv2.cvtColor(v, cv2.COLOR_BGR2GRAY))
+    g = v if v.ndim == 2 else cv2.cvtColor(v, cv2.COLOR_BGR2GRAY); top = float(np.partition(g[::6, ::6].ravel(), -390)[-390])      # one in twenty is brighter
+    if top < DARK: g = np.clip(cv2.GaussianBlur(g.astype(np.float32), (0, 0), .8) * (120 / max(4., top)), 0, 255).astype(np.uint8)      # nearly black: smooth the speckle and turn up the light, or there's nothing to go by
+    g = clahe.apply(g)
     k, d = orb.detectAndCompute(g, None)
     th = cv2.resize(g, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
     th -= cv2.GaussianBlur(th, (0, 0), 6)
