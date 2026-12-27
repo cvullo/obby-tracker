@@ -184,7 +184,7 @@ class Live:
             if m > self.run.get("spans", 0) or on and t - self.run.get("saved", 0) > 60: self.run["spans"] = m; self.run["saved"] = t; self.S.save()      # so it isn't lost if the program stops
 
     @property
-    def busy(self): return bool(self.clips) or bool(self.lesson) or (self.tid is not None and self.focused)   # tabbed out is fine: the run is carried on after a restart
+    def busy(self): return bool(self.clips) or bool(self.prac and self.focused and self.mode.on and self.prac.get('runs')) or bool(self.lesson) or (self.tid is not None and self.focused)   # tabbed out is fine: the run is carried on after a restart
 
     def pick_encoder(self):
         if not WIN: return "libx264"
@@ -302,8 +302,8 @@ class Live:
     def prun(self):
         """The practice run going on (or the last one, until you get going again): from where, how far, its fails, and how earlier ones from about the same spot went"""
         p = self.prac; r = p and p.get("runs"); u = r and r.run; d = p and p.get("done")
-        if u and u["first"] and (not d or r.best - u["first"][1] >= 1.5): a, b, F, u = u["first"][1], r.best, [[x[1], x[3]] for x in u["falls"]], u["id"]; over = None
-        elif d: a, b, F, u, over = d["from"], d["best"], [x[1:] for x in d["falls"]], d["id"], d["end"]
+        if u and u["first"] and (not d or r.best - u["first"][1] >= 1.5): a, b, F, u = u["first"][1], r.best, [[x[1], x[3], x[0] in u["cp"]] for x in u["falls"]], u["id"]; over = None
+        elif d: a, b, F, u, over = d["from"], d["best"], [[x[1], x[2], len(x) > 3] for x in d["falls"]], d["id"], d["end"]
         else: return None
         old = [x for x in list(self.S.db["pruns"].values()) if x["tower"] == p["tower"] and x["id"] != u and abs(x["from"] - a) <= practice.NEAR]
         return dict(a=a, b=max(a, b), over=over, fails=F, n=len(old), top=max((x["best"] for x in old), default=None))
@@ -321,7 +321,7 @@ class Live:
         if self.lesson: return
         if not p["tower"] or not p["sure"] and p["n"] < 100: p["early"] = p.get("early", [])[-150:] + [f]; return
         if "runs" not in p:
-            tid = p["tower"]; p["runs"] = practice.Runs(S.route(tid), S.nets(tid), S.starts(tid), lambda r: self.practice_done(p, r), lambda q: S.at_top(tid, q)) if S.ready(tid) else None
+            tid = p["tower"]; p["runs"] = practice.Runs(S.route(tid), S.nets(tid), S.starts(tid), lambda r: self.practice_done(p, r), lambda q: S.at_top(tid, q), S.tops().get(tid), lambda a, b: S.fine_drop(tid, a, b)) if S.ready(tid) else None
         r = p["runs"]
         if not r: return
         r.route = S.route(p["tower"]); q = p.setdefault("early", []); q.append(f)

@@ -173,7 +173,7 @@ def state():
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
             tw[tid].pop("ok_drops"); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
-        return dict(towers=tw, update=U.info(), practice=S.practice(), pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
+        return dict(towers=tw, update=U.info(), practice=S.practice(), pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "falls": S.falls(r), "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
                     reasons=REASONS, usage=S.usage_soon(), job=job, badges=B.info(), scenes={k: int(os.path.getmtime(v)) for k, v in scenes().items()}, own=list(scenes(True)), wiki=list(scenes(False)), version=S.version + B.version + (U.new or {}).get("build", 0))
 
 
@@ -242,7 +242,8 @@ def doing():
             t = L.prac and L.prac["tower"]; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
             F = r["fails"]; n = len(F); best = r["top"] is None or r["b"] > r["top"] + .5
             line = f"Best from here {f(max(r['top'], r['b']))}, {nth(r['n'] + 1)} run" if r["n"] else "First run from here"
-            if n: q, to = F[-1]; last = "used noclip" if to is None else f"fell {percent(max(.05, 100 * (q - to) / top))}" if top else f"fell {round(q - to)}s"
+            if n: q, to, cp = F[-1]; last = "used noclip" if to is None else "back to checkpoint" if cp else f"fell {percent(max(.05, 100 * (q - to) / top))}" if top else f"fell {round(q - to)}s"
+            if r["over"] == "top": return f"Got to the top from {f(r['a'])}", f"{nth(r['n'] + 1)} run from here", "good", f"{n or 'No'} fail{'s' * (n != 1)}"
             return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at floor {S.floor(S.db['towers'][t], q)}, {f(q)}: {last}" if n else "No fails"
         if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
         t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
@@ -385,6 +386,11 @@ def post(path, b):
             if r["end"] == "live": raise ValueError("That run is still going.")
             if b.get("do") == "accident": S.accident(b["id"])
             elif b.get("do") == "delete": del db["pruns"][b["id"]]
+            elif b.get("do") == "fine":                 # not a fail, here or in real runs, from now on
+                x = S.falls(r)[int(b["i"])]
+                if x[2] is None: raise ValueError("Noclip ended that run. Use the button for that.")
+                if len(x) > 3: r["falls"].remove(x)
+                else: db["towers"][r["tower"]]["ok_drops"].append([x[1], x[2]])
         elif path == "/api/run":
             if db["runs"][b["id"]]["end"] in ("live", "practice"): raise ValueError("That run can't be marked.")
             S.mark_win(b["id"], bool(b["win"]), "you")

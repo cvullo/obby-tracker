@@ -104,6 +104,9 @@ class Store:
                 for i, x in fix.get(k, {}).items():
                     if i in self.db[k]: self.db[k][i].update(x)
             for i, x in fix.get("practice", {}).items(): self.db["practice"].setdefault(i, x)
+            for i, x in fix.get("pruns", {}).items():
+                if x is None: self.db["pruns"].pop(i, None)
+                elif i in self.db["pruns"]: self.db["pruns"][i].update(x)
             self.save(); os.replace(p, p + ".done")
         self.join_pieces()
         for f in self.db["fails"].values(): f.setdefault("same_drop", False)
@@ -187,6 +190,14 @@ class Store:
         """Practice and all jump time with the tower it was in. While you're teaching a tower it only has a name, until it's learned"""
         T = {re.sub(r"\W", "", t["name"]).lower(): i for i, t in self.db["towers"].items()}
         return [{**p, "tower": p["tower"] if p["tower"] in self.db["towers"] else T.get(re.sub(r"\W", "", p.get("name") or "").lower())} for p in self.db["practice"].values()]
+
+    def fine_drop(self, tid, a, b):
+        """Did you say a drop from about here to about there isn't a fail?"""
+        return any(abs(x - a) < 2.5 and abs(y - b) < 2.2 for x, y in self.db["towers"][tid]["ok_drops"])
+
+    def falls(self, r):
+        """The fails of a practice run, without what you said isn't one"""
+        return [x for x in r["falls"] if x[2] is None or len(x) > 3 or not self.fine_drop(r["tower"], x[1], x[2])]
 
     def accident(self, i):
         """The noclip that ended this practice run was an accident: puts it together with what came after"""
