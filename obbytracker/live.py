@@ -1,0 +1,552 @@
+"""Live tracking. The graphics card copies the Roblox window (the way OBS window capture does) and hands over
+five small pictures a second. It works while you're tabbed out, and never opens, reads or changes Roblox itself.
+Everything here runs below normal priority, one core at most, so the game always goes first."""
+import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
+import numpy as np, cv2
+from . import tracker, vision
+from .audio import Sound
+from .store import ffmpeg, mbps, FLAGS
+
+FPS, SEG = 5, 2                        # pictures looked at a second, seconds per saved piece
+SMALL = 1380                           # pieces of the small video kept (46 minutes, at most about 0.8 GB)
+WIN = sys.platform == "win32"
+LOW = FLAGS | (0x4000 if WIN else 0)   # below normal priority
+IDLE = FLAGS | (0x40 if WIN else 0)
+
+
+class Windows:
+    """Finds the Roblox window. Only asks Windows for window names and sizes."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+        self.c, self.w, self.u = ctypes, w, ctypes.windll.user32
+        try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception: pass
+        k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = w.HANDLE
+        k.SetPriorityClass.argtypes = [w.HANDLE, w.DWORD]; k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)
+        for f in ("GetForegroundWindow", "FindWindowW"): getattr(self.u, f).restype = w.HWND
+        for f in ("IsWindow", "IsIconic", "IsWindowVisible", "GetClientRect"): getattr(self.u, f).argtypes = [w.HWND] + ([ctypes.POINTER(w.RECT)] if f == "GetClientRect" else [])
+
+    def find(self):
+        """-> dict(id, w, h, focused, minimized) or None"""
+        h = self.u.FindWindowW("WINDOWSCLIENT", "Roblox")
+        if not h or not self.u.IsWindowVisible(h): return None
+        r = self.w.RECT(); self.u.GetClientRect(h, self.c.byref(r))
+        return dict(id=int(h), w=r.right, h=r.bottom, focused=self.u.GetForegroundWindow() == h, minimized=bool(self.u.IsIconic(h)))
+
+    def source(self, win, width, height, fps):
+        return ["-filter_complex"], f"gfxcapture=hwnd={win['id']}:max_framerate={fps}:capture_cursor=0:display_border=0:width={width}:height={height}:resize_mode=scale", True
+
+
+class Feed:
+    """One running copy of ffmpeg looking at the window: five pictures a second out of a pipe, and if there's an encoder
+    also video pieces onto disk (made by the graphics card). The capture itself does any resizing."""
+
+    def __init__(self, finder, win, encoder, h=1080, fps=30, rate=5.0, keep=60):
+        self.dir = tempfile.mkdtemp(prefix="obby_"); self.users = 0; self.lock = threading.Lock(); self.closed = False; self.made = time.time()
+        self.h = h; self.w = 640 if h == 360 else max(640, round(win["w"] * h / win["h"] / 2) * 2); self.size = (win["id"], win["w"], win["h"])
+        pre, src, gpu = finder.source(win, self.w, h, fps)
+        down = "hwdownload,format=bgra" if gpu else "format=bgra"
+        graph = f"{src},split=2[a][b];[a]fps={FPS},{down}[v];[b]fps={fps}" + ("" if gpu else ",format=yuv420p") + "[c]" if encoder else f"{src},fps={FPS},{down}[v]"
+        cmd = [ffmpeg(), "-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"] + pre[:-1] + ["-filter_complex", graph, "-map", "[v]", "-f", "rawvideo", "-"]
+        if encoder:
+            cmd += ["-map", "[c]", "-c:v", encoder] + dict(h264_nvenc=["-preset", "p1", "-tune", "ull"], libx264=["-preset", "ultrafast", "-pix_fmt", "yuv420p"]).get(encoder, []) + \
+                   ["-b:v", f"{rate}M", "-maxrate", f"{rate * 1.4:.1f}M", "-bufsize", f"{rate * 1.4:.1f}M", "-g", str(fps), "-bf", "0", "-f", "segment", "-segment_time", str(SEG), "-segment_wrap", str(keep), "-segment_format", "mpegts",
+                    "-segment_list", os.path.join(self.dir, "list.csv"), "-segment_list_type", "csv", "-segment_list_size", str(keep), "-segment_list_flags", "live", os.path.join(self.dir, "p%04d.ts")]
+        self.err = open(os.path.join(self.dir, "err.txt"), "wb")
+        self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.err, creationflags=LOW, bufsize=0)
+        self.n, self.zero, self.last = 0, None, time.time(); self.new = None; self.ev = threading.Event(); self.lost = 0
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        size = self.w * self.h * 4; bufs = [np.empty(size, np.uint8) for _ in range(3)]; k = 0
+        while True:
+            m = memoryview(bufs[k]); got = 0
+            while got < size:
+                r = self.p.stdout.readinto(m[got:])
+                if not r: self.ev.set(); return
+                got += r
+            now = time.time(); z = now - self.n / FPS
+            # the pictures are evenly spaced, so the earliest arrival gives the true clock
+            self.zero = z if self.zero is None or z < self.zero or z > self.zero + 2 else self.zero
+            if self.new is not None: self.lost += 1
+            self.new = (self.zero + self.n / FPS, bufs[k].reshape(self.h, self.w, 4)); self.n += 1; self.last = now; k = (k + 1) % 3; self.ev.set()
+
+    def take(self):
+        self.ev.wait(.25); self.ev.clear(); x, self.new = self.new, None; return x
+
+    @property
+    def dead(self): return self.p.poll() is not None
+
+    def why(self):
+        try: x = open(self.err.name, "rb").read().decode(errors="replace").strip(); return x if len(x) < 900 else x[:600] + " ... " + x[-250:]
+        except OSError: return ""
+
+    def clip(self, a, b, out, mp4=True):
+        """Joins the saved pieces between two times. Nothing is encoded, so it costs next to nothing. -> time of its first picture"""
+        rows = [r.split(",") for r in open(os.path.join(self.dir, "list.csv")).read().split()]
+        rows = [(r[0], float(r[1]) + self.zero, float(r[2]) + self.zero) for r in rows if len(r) == 3]
+        base = 0
+        use = [r for r in rows if r[2] > a and r[1] < b and os.path.exists(os.path.join(self.dir, r[0]))]
+        if not use: raise ValueError("that moment is no longer saved")
+        lst = os.path.join(self.dir, uuid.uuid4().hex[:8] + ".txt")
+        with open(lst, "w") as f: f.writelines(f"file '{os.path.join(self.dir, r[0]).replace(os.sep, '/')}'\n" for r in use)
+        start = use[0][1]; ss = int(max(0, a - start))              # there's a whole picture to start from every second
+        r = subprocess.run([ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-ss", f"{ss + .004 if ss else 0:.3f}", "-i", lst, "-t", f"{b - start - ss:.2f}", "-c", "copy"] + (["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"] if mp4 else ["-f", "mpegts"]) + [out], capture_output=True, text=True, creationflags=IDLE)
+        if r.returncode or not os.path.exists(out): raise ValueError(r.stderr[-200:])
+        return start + ss
+
+    def close(self):
+        try: self.p.kill(); self.p.wait(3)
+        except Exception: pass
+        with self.lock: self.closed = True; self.tidy()
+
+    def tidy(self):
+        if self.closed and not self.users: self.err.close(); shutil.rmtree(self.dir, ignore_errors=True)
+
+    def __enter__(self):                             # keeps the saved pieces around while something is still using them
+        with self.lock:
+            if self.closed and not self.users: raise ValueError("that moment is no longer saved")
+            self.users += 1
+        return self
+
+    def __exit__(self, *a):
+        with self.lock: self.users -= 1; self.tidy()
+
+
+REACT = 8.0             # how long after a fail a reaction still belongs to it
+
+class Live:
+    def __init__(self, store, finder=None):
+        self.S, self.finder = store, finder
+        self.status, self.error, self.focused = "starting", None, False; self.B = None
+        self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(); self.stop = False
+        self.clips = []; self.wary = {}; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
+        self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
+        self.logf = os.path.join(store.root, "live_log.txt")
+        if os.path.exists(self.logf) and os.path.getsize(self.logf) > 400000: os.replace(self.logf, self.logf + ".old")
+
+    def say(self, *a):
+        try:
+            with open(self.logf, "a", encoding="utf8") as f: f.write(time.strftime("%m-%d %H:%M:%S ") + " ".join(map(str, a)) + "\n")
+        except OSError: pass
+
+    def clear(self):
+        self.run = None; self.lobby = 0; self.tid = None; self.fs = []; self.fo = None; self.last = None; self.fed = 0; self.pos = None; self.timer = None; self.unknown = None; self.rest = None
+
+    def begin(self):
+        if self.finder is None:
+            if not WIN: self.status = "unsupported"; return
+            self.finder = Windows()
+        for x in os.listdir(self.pend):              # left over from being closed halfway
+            if x.endswith(".ts") and not os.path.exists(os.path.join(self.pend, x + ".json")): os.remove(os.path.join(self.pend, x))
+        for f in (self.main, self.after): threading.Thread(target=self.guard, args=(f,), daemon=True).start()
+
+    def guard(self, f):
+        while not self.stop:
+            try: return f()
+            except Exception as e:
+                traceback.print_exc(); self.say("problem", traceback.format_exc()); self.error = f"{type(e).__name__}: {e}"; time.sleep(3)
+
+    def info(self):
+        t = self.S.db["towers"].get(self.tid) if self.tid else None
+        return dict(sound=self.sound.level if self.sound.p else None, status=self.status, error=self.error, focused=self.focused, tower=self.tid, name=t["name"] if t else self.unknown or None, timer=self.timer,
+                    afk=(k := self.afk(time.time() if self.away else None))[1], idle=k[3],
+                    floor=self.S.floor(t, self.pos) if t and self.pos is not None else None, pos=self.pos, learning=self.child is not None, waiting_runs=len(self.todo()) if self.child is None else 0,
+                    lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.status in ("practice", "naming", "tracking", "untaught"), name=self.lesson["name"]) if self.lesson else None)
+
+    @property
+    def away(self): return self.win is not None and not self.win["focused"]
+
+    def afk(self, now=None):
+        """-> (stretches of this run without playing in run time, seconds in total, run time so far, not playing right now?). None if part of the run was before this was measured"""
+        run, rest, last = self.run, self.rest, self.last
+        if not run or not rest or not last: return None, None, 0, False
+        t = max(last[0], now or 0); off = run["off"]; n = round(t - off, 2); old = run.get("idle0", []); is_ = t - rest.last > tracker.AFK
+        if old is None: return None, None, n, is_
+        s, k = tracker.spans([(a + off, b + off) for a, b in old] + rest.all(t), off, n); return s, min(k, n), n, is_
+
+    def tally(self, now=None):
+        """Keeps the time and AFK time of the run that's going on up to date"""
+        if not self.run or not self.run.get("id"): return
+        R = self.S.db["runs"].get(self.run["id"]); s, k, n, on = self.afk(now)
+        if not R: return
+        R["length"] = n
+        if self.fo and time.time() - self.run.get("drawn", 0) > 15:                                 # the graph grows while you play
+            K = self.fo.known(); line = [[round(t - R["t0"], 1), round(q, 1)] for t, q in K[::max(3, len(K) // 250)]]; self.run["drawn"] = time.time()
+            if len(line) > 2:
+                old, best = self.run.get("before", ([], 0))
+                with self.S.lock: R["line"] = [x for x in old if x[0] < line[0][0]] + line; R["best"] = round(max(best, max(q for _, q in K)), 1); self.S.save()
+        if s is None: return
+        with self.S.lock:
+            R["idle"], R["afk"] = s, k; t = time.time(); m = len(self.rest.spans)
+            if m > self.run.get("spans", 0) or on and t - self.run.get("saved", 0) > 60: self.run["spans"] = m; self.run["saved"] = t; self.S.save()      # so it isn't lost if the program stops
+
+    @property
+    def busy(self): return bool(self.clips) or bool(self.lesson) or (self.tid is not None and self.focused)   # tabbed out is fine: the run is carried on after a restart
+
+    def pick_encoder(self):
+        if not WIN: return "libx264"
+        for e in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"):
+            if subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30:d=0.2", "-c:v", e, "-f", "null", "-"], capture_output=True, creationflags=LOW).returncode == 0: return e
+
+    # -- watching
+    def main(self):
+        S = self.S
+        if self.encoder is None: self.encoder = self.pick_encoder() or ""; self.say("clips by", self.encoder or "nothing (no hardware encoder)", "cores", os.cpu_count())
+        check, fails, was = 0, 0, None
+        try:
+            while not self.stop:
+                now = time.time()
+                if now >= check:
+                    check = now + 1; self.win = self.finder.find() if S.settings["live"] else None; self.focused = bool(self.win and self.win["focused"])
+                    if self.rest and self.away: self.rest.away(now); self.tally(now)      # counts on without pictures, as when minimized
+                    s = S.settings; cfg = (s["clip_res"] if self.bad["small"] < 4 else 1080, s["clip_fps"], mbps(s), int((s["clip_before"] + s["clip_after"] + 50) / SEG) + 2)
+                    if WIN: self.sound.tend(dict(pc=s["snd_pc"], mic=s["snd_mic"]) if self.win and self.encoder or now < self.peek else None)
+                    if not self.win:
+                        if self.run and (not S.settings["live"] or self.last and now - self.last[0] > 8): self.finish("left" if S.settings["live"] else "cut")
+                        self.shut()
+                        self.status = "closed" if S.settings["live"] else "off"
+                    elif self.feed and (self.feed.dead or (not self.win["minimized"] and self.win["w"] > 300 and (self.feed.size != (self.win["id"], self.win["w"], self.win["h"]) or not self.clips and self.cfg != cfg))):
+                        if self.feed.dead: fails += 1; self.say("capture stopped", self.feed.why()); self.error = f"Screen capture stopped: {self.feed.why()[-160:]}" if fails > 3 else None
+                        self.shut(); check = now + min(30, fails * 2)
+                    if self.win and not self.feed and not self.win["minimized"] and self.win["w"] > 300 and check <= now + 1:
+                        self.cfg = cfg; low = cfg[0] < 1080 and self.encoder       # smaller clips come from a second, smaller look at the window
+                        self.feed = Feed(self.finder, self.win, None if low else self.encoder, 1080, cfg[1] if not low else 30, cfg[2], cfg[3]); self.say("capture on", self.win, cfg)
+                    if self.feed and self.encoder:
+                        self.extra("small", cfg[0] < 1080, cfg[0], cfg[1], cfg[2], cfg[3]); self.extra("moves", s["guess"], 360, 60, 2.4, SMALL)
+                    if self.win and self.win["minimized"]: self.status = "minimized"
+                    st = (self.status, self.error, self.tid)
+                    if st != was: self.say("status", self.info(), "text size", self.lay.scale); was = st
+                if not self.feed: time.sleep(.3); continue
+                x = self.feed.take()
+                if x is None: self.reactions(); self.due_clips(); continue
+                t0 = time.perf_counter(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay); fails = 0; self.error = None
+                self.view(x[0], f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
+                if len(self.cost) == 300: c = sorted(self.cost); self.say(f"cost per picture: usual {c[150]*1000:.0f} ms, worst {c[-1]*1000:.0f} ms, skipped {self.feed.lost}"); self.cost.clear()
+        finally:
+            self.sound.close()
+            self.shut()
+
+    def shut(self):
+        self.keep_moves()
+        for k in ("feed", "small", "moves"):
+            if getattr(self, k): getattr(self, k).close(); setattr(self, k, None)
+
+    def extra(self, name, want, h, fps, rate, keep):
+        """Keeps a second look at the window going. If it can't work here it's left off, and everything else carries on."""
+        f = getattr(self, name); now = time.time()
+        if f and (f.dead or not want):
+            if f.dead:
+                self.bad[name] += 1 if now - f.made < 60 else 0; self.wait[name] = now + 3 * self.bad[name]; self.say(name, "capture stopped", f.why())
+            if name == "moves": self.keep_moves()
+            f.close(); setattr(self, name, None); f = None
+        if want and not f and self.bad[name] < 4 and now >= self.wait[name]:
+            setattr(self, name, Feed(self.finder, self.win, self.encoder, h, fps, rate, keep)); self.say(name, "capture on", h, fps)
+
+    # -- following
+    def view(self, t, f):
+        f["t"] = t; v = f["timer"]
+        if self.mode.step(f.get("blue")):                # practice or all jump mode: never counts, whatever happens in it
+            if self.run:
+                if self.run.get("id"):
+                    del self.fs[max(0, len(self.fs) - 4):]; self.say("practice or all jump mode, run ended")
+                    if self.fs: self.fed = min(self.fed, len(self.fs)); self.last = (self.fs[-1]["t"], self.last[1])
+                    self.finish("practice")
+                self.clear()
+            self.status = "practice"; self.timer = None; self.lesson_add(f); return
+        if isinstance(v, float): self.lesson_add(f)
+        if isinstance(v, float):
+            if self.run and self.last and v < self.last[1] - 1: self.finish("left" if self.lobby >= 6 else "reset")      # a death only flashes 00:00.00, being back in the lobby stays
+            if self.run is None: self.clear(); self.run = dict(off=t - v); self.rest = tracker.Idle(t - v if v < 3 else t)
+            self.last = (t, v); self.timer = v; self.lobby = 0; self.status = "tracking" if self.tid else "naming" if self.unknown is None else "untaught"
+        elif self.run:
+            # an unreadable timer isn't a reason to end a run, the clock carries on. The lobby's 00:00.00 is, if it stays
+            self.lobby += v == "lobby"
+            if self.lobby >= 12 or self.last and t - self.last[0] > 40: self.finish("left")
+        if not self.run: self.status = "waiting"; self.timer = None; return
+        if v == "lobby": return                          # that's the lobby (or the flash before a new try), not the tower
+        f["idle"] = self.rest.step(t, f["feat"], f.get("go"), self.away); self.fs.append(f); len(self.fs) % 5 or self.tally()
+        if self.tid is None and len(self.fs) > 300: del self.fs[:100]       # standing around before the name could be read
+        if self.tid is None and len(self.fs) >= 20 and len(self.fs) % 10 == 0: self.name()
+        if self.tid: self.follow()
+
+    def name(self):
+        S = self.S; t = None; w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
+        with S.lock:
+            if moved > 22: t = S.by_name(w)                  # a tower we know: a few seconds is enough
+            m = vision.read_name([x["strip"] for x in self.fs[-100:]]) if t is None and moved > 22 and len(self.fs) >= 60 and len(self.fs) % 30 == 0 else None
+            if t is None and m is not None: t = S.by_name(m)
+            if t is None and m is not None:
+                t = S.identify(self.fs[-300:], False)
+                if t is None and self.unknown is None: self.unknown = ""; self.say("in a tower that has no data")
+            if t is None and m is None and len(self.fs) in (100, 200, 300, 400): t = S.by_view([x["feat"] for x in self.fs[-100:]])
+            if t is None and self.unknown is None and len(self.fs) >= 290: self.unknown = ""
+            if t is None: return
+            if not S.ready(t): self.unknown = S.db["towers"][t]["name"]; return
+            self.tid = t; self.fo = tracker.Follow(S.nets(t), S.starts(t)); self.miss = {}; self.status = "tracking"
+            if self.sid is None or S.db["sessions"].get(self.sid, {}).get("tower") != t: self.sid = S.session(t, self.fs[0]["t"])
+            # same clock as a run that was cut off (the program restarted, or lost sight of it): carry that one on
+            old = next((r for r in S.db["runs"].values() if r["file"] == "live" and r["tower"] == t and r["end"] not in ("reset", "win") and abs(r["t0"] - self.run["off"]) < 1.5), None)
+            rid = old["id"] if old else uuid.uuid4().hex[:8]; self.run["id"] = rid; self.run["sid"] = self.sid
+            if old:
+                self.run["before"] = (old["line"], old["best"]); self.run["idle0"] = old.get("idle"); old["end"] = "live"; self.sid = self.run["sid"] = old["session"]; S.db["sessions"][self.sid]["open"] = True; S.save()
+            else: S.db["runs"][rid] = dict(id=rid, session=self.sid, tower=t, start=self.fs[0]["t"], t0=self.run["off"], length=0, end="live", file="live", best=0, line=[], idle=[], afk=0.0); S.save()
+            self.say("run", rid, "carried on" if old else "new")
+
+    def follow(self):
+        r = self.S.route(self.tid); n = 0
+        while self.fed < len(self.fs) and n < 4:        # catches up a little at a time after working out the name
+            x = self.fs[self.fed]; self.fed += 1; n += 1; q = self.fo.step(x["t"], x["feat"], r, x.get("go"), x.get("idle"), x.get("jpg") or b"")
+            if q is not None and self.miss: self.made(x["t"], q)
+            if q is not None: self.pos = q
+            x["strip"] = None
+        for x in self.fo.new_fails(): self.fail(x)
+        while self.fo.more:                              # a fall that turned out to go further down
+            a, b = self.fo.more.pop(); f = self.found(a)
+            if f: f["to"], f["landed_t"] = round(b[3], 1), round(b[2], 2); self.S.save(); self.say("fail", f["id"], "went on to", f["to"])
+        while self.fo.undo:                              # you were still up there after all
+            f = self.found(self.fo.undo.pop())
+            if f and not f["reasons"] and not f["note"] and not f["star"]:
+                with self.S.lock:
+                    self.clips = [c for c in self.clips if c[1] != f["id"]]; self.quick = [c for c in self.quick if c[1] != f["id"]]; self.miss.pop(f["id"], None)
+                    if f["clip"]: self.S.drop_clip(f)
+                    del self.S.db["fails"][f["id"]]; self.S.save()
+                self.say("fail", f["id"], "taken back")
+
+    def found(self, x): return next((f for f in self.S.db["fails"].values() if f["run"] == self.run["id"] and abs(f["t"] - x[0]) < .1), None)
+
+    def made(self, t, q):
+        """Did you just make a jump you failed earlier in this run? Then it's worth a look at what you did differently"""
+        for fid, (p, since) in list(self.miss.items()):
+            if (self.S.db["fails"].get(fid) or {}).get("same", 0) >= 4: self.miss.pop(fid); continue       # enough to go by already
+            if t <= since or q < p + 1.2: continue
+            k = [x for x in self.fo.known(60) if x[0] > since and x[1] >= p - .3]
+            if len(k) < 3 or q > p + 6: self.miss.pop(fid) if q > p + 12 else None; continue
+            for i in [i for i, (a, _) in self.miss.items() if abs(a - p) < 2]: self.miss.pop(i, None)
+            if self.moves and len(self.quick) < 6: self.quick.append((t + 3 + SEG, None, p, k[0][0]))
+
+    def close_run(self, end):
+        S = self.S; rid = self.run["id"]
+        with S.lock:
+            R = S.db["runs"][rid]; self.rest.t = min(self.rest.t, self.last[0]); self.tally(); R["length"] = round(self.last[0] - self.run["off"], 2); R["end"] = end
+            S.db["sessions"][R["session"]]["end"] = self.last[0]; S.finish_run(rid, self.fo.known())
+            line, best = self.run.get("before", ([], 0)); R["line"] = [x for x in line if not R["line"] or x[0] < R["line"][0][0]] + R["line"]; R["best"] = max(best, R["best"]); S.save()
+
+    def fail(self, x, ended=False):
+        S = self.S
+        with S.lock:
+            fid = S.add_fail(self.run["id"], self.sid, self.tid, x, 0, self.run["off"], ended, live=True); S.think(); S.save()
+            if self.moves: self.quick.append((x[0] + (6.5 if ended or x[1] - x[3] >= 8 else max(1.5, min(x[2] - x[0], 4))) + SEG + 1, fid)); ended or self.miss.update({fid: (x[1], x[2])})
+            w = next(f["weight"] for f in S.fails_view() if f["id"] == fid)
+        if S.settings["react"] and self.encoder and not S.db["fails"][fid]["hidden"]: self.wary[fid] = (x[0], None)
+        self.say("fail", fid, f"{x[1]:.1f}->{x[3]:.1f}", "importance", w, "ended" if ended else "")
+        if w >= S.settings["clip_min"] and not S.db["fails"][fid]["hidden"] and self.encoder: self.clips.append((min(x[2], x[0] + 12) + S.settings["clip_after"], fid))      # wandering around after the fall doesn't have to be in it
+
+    def reactions(self):
+        """Loud into the microphone within a few seconds of a fail: that one gets a clip whatever its importance, and it runs on until after you're done"""
+        now = time.time(); s = self.S.settings
+        for fid, (t, heard) in list(self.wary.items()):
+            f = self.S.db["fails"].get(fid); at = self.sound.shouted(max(t - .3, (heard or 0) + .01), min(now, t + REACT if not heard else min(heard + 2.5, t + 25)), s["react_db"]) if f and s["react"] else None
+            if at:
+                if not heard: f["react"] = True; self.S.save(); self.say("reaction", fid, f"{at - t:.1f}s after")
+                self.wary[fid] = (t, at); end = at + s["react_after"]; old = next((c for c in self.clips if c[1] == fid), None)
+                if old: self.clips.remove(old)
+                self.clips.append((max(end, old[0] if old else min(f["landed_t"], t + 12) + s["clip_after"]), fid))
+            elif not f or now > (heard + 3 if heard else t + REACT + .5): self.wary.pop(fid)
+
+    def due_clips(self):
+        s = self.S.settings; now = time.time()
+        for c in [c for c in self.clips if now > c[0] + SEG + 1]:
+            self.clips.remove(c); f = self.S.db["fails"].get(c[1]); feed = self.small or self.feed
+            if f and feed: threading.Thread(target=self.cut, args=(feed, f, f["t"] - s["clip_before"], c[0]), daemon=True).start()
+
+    def cut(self, feed, f, a, b):
+        S = self.S; s = S.settings; out = os.path.join(S.root, "clips", f["id"] + ".mp4"); wavs = []
+        try:
+            with feed:
+                part = os.path.join(feed.dir, f["id"] + ".mp4"); t0 = feed.clip(a, b, part)
+                for i, k in enumerate(("pc", "mic")):
+                    w = os.path.join(feed.dir, f"{f['id']}_{k}.wav")
+                    if s["snd_" + k] != "off" and s["vol_" + k] > 0 and self.sound.wav(i, t0, b, w): wavs.append((w, s["vol_" + k] / 100))
+                if wavs:
+                    mix = ";".join(f"[{i + 1}:a]aresample=48000,volume={v:.2f}[a{i}]" for i, (_, v) in enumerate(wavs)) + ";" + "".join(f"[a{i}]" for i in range(len(wavs))) + f"amix=inputs={len(wavs)}:normalize=0,alimiter=limit=0.97[a]"
+                    r = subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", part] + [x for w, _ in wavs for x in ("-i", w)] + ["-filter_complex", mix, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", part + ".s.mp4"], capture_output=True, text=True, creationflags=IDLE)
+                    if r.returncode: self.say("clip sound failed", r.stderr[-200:])
+                    else: part += ".s.mp4"
+                shutil.copyfile(part, out)
+            with S.lock: f["clip"] = f["id"] + ".mp4"; f["clip_at"] = round(max(0, f["t"] - t0), 2); S.trim(keep=f["id"]); S.save()
+        except Exception as e: self.say("clip failed", f["id"], e)
+
+    def finish(self, end):
+        if self.run and self.run.get("id"):
+            while self.fed < len(self.fs): self.follow()
+            f = self.found(self.fo.loose[0]) if self.fo.loose and (end == "reset" or end == "left" and self.S.at_top(self.tid, self.pos or 0) == "no") else None
+            if f: f["ended"], f["to"] = True, 0.0; self.S.save(); self.say("fail", f["id"], "ended the run")      # it fell somewhere it doesn't know, and that was the end of it
+            elif end == "reset":
+                a, q = self.fo.last_spot(self.S.route(self.tid)); self.fail((a, q, self.last[0], 0.0), True)
+            elif end == "left" and self.fo.strayed() and self.S.at_top(self.tid, self.pos or 0) == "no":      # fell, never got back to the route, left
+                a, q = self.fo.last_spot(self.S.route(self.tid)); self.fail((a, q, self.last[0], 0.0), True)
+            S = self.S; S.known_moves(self.run["id"], self.fo.known()); self.keep_moves(); self.close_run(end)
+            if end != "practice": self.finished(self.run["id"], self.tid, end)
+            if len(self.fs) >= 50:
+                meta = dict(rid=self.run["id"], tid=self.tid, off=self.run["off"], end=end); fs = self.fs; p = os.path.join(self.pend, f"{self.run['id']}_{int(time.time())}.npz")
+                threading.Thread(target=lambda: tracker.save_run(p, fs, meta), daemon=True).start()
+            if end == "left": self.S.db["sessions"][self.sid]["open"] = False
+        if end == "left": self.sid = None
+        self.clear()
+
+    def finished(self, rid, tid, end):
+        """Did that run end at the top? Position decides once the top is known. The first time, your new badge does."""
+        from .badges import TEA, key
+        S = self.S; t = S.db["towers"][tid]; top = S.at_top(tid, self.pos or 0) if end != "reset" else "no"; tea = TEA.get(key(t["name"])); self.say("run over", rid, end, f"at {self.pos or 0:.1f}", "top:", top)
+        if top == "no" and end != "reset" and S.at_top(tid, S.db["runs"][rid]["best"]) != "no": top = "maybe"       # it was up there, so ask instead of guessing
+        if top == "yes" and end == "left":
+            with S.lock: S.mark_win(rid, True, "top"); S.save()
+            self.say("completed", rid)
+        def badge(got):
+            with S.lock:
+                r = S.db["runs"].get(rid)
+                if not r or r["end"] == "win": return
+                if got and r["best"] < .4 * S.route(tid).length: self.say("badge, but that run was too low", rid); return       # beaten somewhere else
+                if got: S.mark_win(rid, True, "badge"); self.say("completed", rid, "by badge")
+                elif got is None and top == "maybe": r["ask"] = True; self.say("not sure about", rid)
+                else: return
+                S.save()
+        if self.B and tea and end != "reset": self.B.watch(tea["name"], badge)
+        elif end != "reset": badge(None)
+
+    # -- keeping how you moved, for the guesses
+    def keep_moves(self):
+        """Sets aside the small video of this run so far. It's read later, then deleted."""
+        feed, run = self.moves, self.run
+        if not (feed and run and run.get("id") and self.last): return
+        a, b = max(run["off"], run.get("kept", 0)), self.last[0] + 2; run["kept"] = b; p = os.path.join(self.pend, f"{run['id']}_{int(time.time())}.ts"); meta = dict(rid=run["id"], tid=self.tid, src=p)
+        try: feed.__enter__()
+        except ValueError: return
+        def go():
+            try:
+                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(a, b, p, False)
+                with open(p + ".json", "w", encoding="utf8") as f: json.dump(meta, f)
+            except Exception as e: self.say("movements not kept", e)
+            finally: feed.__exit__()
+        threading.Thread(target=go, daemon=True).start()
+
+    def due_quick(self):
+        """A first guess a few seconds after a fail. It's made again, better, once the run is over."""
+        if not self.quick or self.child or time.time() < self.quick[0][0]: return
+        _, fid, *made = self.quick.pop(0); f = self.S.db["fails"].get(fid); feed = self.moves; rid = self.run and self.run.get("id")
+        if not (made and rid or f) or not feed or f and f["hidden"] or (self.focused and (os.cpu_count() or 1) < 12): return
+        known = [list(map(float, k)) for k in self.fo.known()] if rid and self.fo else []; at = made[1] if made else f["t"]; known = [k for k in known if at - 8 < k[0] < at + 5]
+        def go():
+            p = os.path.join(feed.dir, (fid or f"m{int(at)}") + ".ts")
+            try:
+                with feed:
+                    self.S.known_moves(rid, known) if rid and (made or f["run"] == rid) else None
+                    if made:
+                        t0 = feed.clip(at - 5.5, at + 2.6, p, False); err = self.S.run_moves(dict(rid=rid, tid=self.tid, spot=made[0], src=p, t0=t0, rest=1), IDLE)
+                        return self.say("made it", round(made[0], 1), err or [(f["id"], f.get("same"), f.get("guess"), f.get("why")) for f in list(self.S.db["fails"].values()) if f["run"] == rid and abs(f["pos"] - made[0]) < 2])
+                    t0 = feed.clip(f["t"] - 6, f["t"] + (6.5 if f["ended"] or f["pos"] - f["to"] >= 8 else 1.6), p, False)
+                    err = self.S.run_moves(dict(rid=f["run"], tid=f["tower"], fail=fid, src=p, t0=t0, rest=1), IDLE)
+                    self.say("guess", fid, err or f.get("guess"), f.get("why"), "flung" if f.get("flung") else "")
+            except Exception as e: self.say("guess failed", fid, e)
+        threading.Thread(target=go, daemon=True).start()
+
+    def do_moves(self, rest):
+        """Reads one finished run's movements. -> False if there was nothing to do"""
+        L = sorted(x for x in os.listdir(self.pend) if x.endswith(".ts.json"))
+        for x in L:
+            p = os.path.join(self.pend, x)
+            try: j = json.load(open(p, encoding="utf8"))
+            except ValueError: j = None
+            if j and self.run and j["rid"] == self.run.get("id"): continue           # still climbing
+            err = "unreadable" if not j or j["rid"] not in self.S.db["runs"] else None
+            try:
+                if not err: t = time.time(); err = self.S.run_moves(dict(j, rest=rest), IDLE, lambda c: setattr(self, "child", c)); self.say("movements read", j["rid"], f"{time.time() - t:.0f}s", err or "")
+            finally:
+                self.child = None
+                for q in (p, p[:-5]):
+                    try: os.remove(q)
+                    except OSError: pass
+            return True
+        return False
+
+    # -- learning from finished runs, in a separate lowest-priority program
+    # -- teaching it a tower by playing through it in all jump or practice mode
+    def lesson_start(self, tid, fresh): self.lesson = dict(tid=tid, fresh=fresh, fs=[], at=0.0, name=self.S.db["towers"][tid]["name"] if tid else str((fresh or {}).get("name") or "a new tower")); self.say("lesson started", self.lesson["name"])
+
+    def lesson_add(self, f):
+        L = self.lesson
+        if not L or len(L["fs"]) >= 27000: return        # 90 minutes at most
+        if L["fs"] and not f.get("go") and float(L["fs"][-1]["feat"].thumb @ f["feat"].thumb) > .995: return
+        L["at"] += 1 / FPS; L["fs"].append(dict(t=L["at"], timer=None, feat=f["feat"], go=f.get("go"), jpg=f["jpg"], strip=f["strip"] if len(L["fs"]) < 600 else None))
+
+    def lesson_stop(self):
+        L, self.lesson = self.lesson, None
+        if not L: raise ValueError("Teaching wasn't on.")
+        if len(L["fs"]) < 100: raise ValueError("It didn't see you in a tower for long enough, so there's nothing to learn yet.")
+        self.say("lesson over", len(L["fs"])); d = os.path.join(self.S.root, "recent"); os.makedirs(d, exist_ok=True)       # kept, so nothing has to be climbed again if learning goes wrong
+        for x in sorted(x for x in os.listdir(d) if x.startswith("lesson_")): os.remove(os.path.join(d, x))
+        tracker.save_run(os.path.join(d, f"lesson_{int(time.time())}.npz"), L["fs"], dict(tid=L["tid"], fresh=L["fresh"])); return L
+
+    def todo(self): return sorted(x for x in os.listdir(self.pend) if x.endswith(".npz") and ".tmp" not in x)
+
+    def after(self):
+        """Waits until you're not playing. On a PC with cores to spare it also works slowly in the background."""
+        S = self.S
+        while not self.stop:
+            time.sleep(2); t = self.todo(); free = not self.focused or self.status in ("closed", "off", "waiting", "minimized")
+            if not free and ((os.cpu_count() or 1) < 12): continue
+            if not t: self.do_moves(0 if free else 1.5); continue
+            if self.hold: continue                       # a tower is being taught right now, runs wait their turn
+            p = os.path.join(self.pend, t[0])
+            if time.time() - os.path.getmtime(p) < 3: continue
+            args = [sys.executable, "-c", "import sys; from obbytracker.live import learn_job; learn_job(*sys.argv[1:])", S.root, p, "0" if free else "3"]
+            meta = None; self.route_busy = True
+            try:
+                self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=IDLE, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                out, err = self.child.communicate(); meta = json.loads(out) if self.child.returncode == 0 else None
+                if meta: self.learned(meta)
+                else: self.say("learning failed", err[-600:].decode(errors="replace"))
+            finally:
+                self.child = None; self.route_busy = False
+                try:                              # the last few runs stay, so a mistake can be looked into
+                    d = os.path.join(S.root, "recent"); os.makedirs(d, exist_ok=True); os.replace(p, os.path.join(d, ("" if meta else "bad_") + t[0]))
+                    n = 0
+                    for i, x in enumerate(sorted((x for x in os.listdir(d) if not x.startswith("lesson_")), key=lambda x: -os.path.getmtime(os.path.join(d, x)))):
+                        n += os.path.getsize(os.path.join(d, x))
+                        if i and (i > 2 or n > 120e6): os.remove(os.path.join(d, x))
+                except OSError: pass
+
+    def learned(self, j):
+        S = self.S; tid, rid = j["tid"], j["rid"]; new = os.path.join(S.root, "routes", tid + ".new.npz")
+        if tid not in S.db["towers"]: return
+        r = tracker.Route.load(new); r.guide = S.route(tid).guide
+        with S.lock:
+            S.routes[tid] = r; S.save_route(tid)
+            if rid in S.db["runs"]:
+                have = [f for f in S.db["fails"].values() if f["run"] == rid]
+                for x in j["fails"]:
+                    if all(abs(x[2] - f["landed_t"]) > 4 and abs(x[0] - f["t"]) > 3 for f in have): S.add_fail(rid, S.db["runs"][rid]["session"], tid, tuple(x), 0, j["off"], live=True)
+                R = S.db["runs"][rid]; line, best = R["line"], R["best"]; S.finish_run(rid, [tuple(k) for k in j["known"]])
+                if line and (not R["line"] or line[0][0] < R["line"][0][0] - 5): R["line"] = [x for x in line if not R["line"] or x[0] < R["line"][0][0]] + R["line"]   # only part of the run was in that file
+                R["best"] = max(best, R["best"])
+            S.known_moves(rid, j["known"]); S.save()
+        try: os.remove(new)
+        except OSError: pass
+        self.say("learned from run", rid, "route", round(r.own.end, 1))
+
+
+def learn_job(root, path, rest):
+    rest = float(rest); mark = [time.perf_counter()]
+    def pause():
+        d = time.perf_counter() - mark[0]
+        if rest and d > .02: time.sleep(d * rest); mark[0] = time.perf_counter()
+    fs, m = tracker.load_run(path); p = os.path.join(root, "routes", m["tid"] + ".npz")
+    r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route()
+    had = r.own.end; tracker.learn(r, fs, m["end"] == "reset", pause)
+    db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); w = tracker.Follow([n["at"] for n in db["towers"].get(m["tid"], {}).get("nets", [])])
+    for f in fs: w.step(f["t"], f["feat"], r, f.get("go"), f.get("idle")); pause()
+    g, r.guide = r.guide, tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz"))
+    print(json.dumps(dict(m, fails=[list(map(float, x)) for x in tracker.trust(w.fails(True), had)], known=[list(map(float, x)) for x in w.known()])))

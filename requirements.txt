@@ -1,0 +1,9 @@
+numpy>=2,<3
+opencv-python-headless>=4.10
+imageio-ffmpeg>=0.5
+mss>=9
+PyAudioWPatch>=0.2.12; sys_platform == "win32"
+pystray>=0.19; sys_platform == "win32"
+pillow>=10
+pywebview==6.2.1; sys_platform == "win32"
+pythonnet==3.2.1; sys_platform == "win32"
