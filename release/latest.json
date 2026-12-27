@@ -1,7 +1,7 @@
 {
- "version": "0.38",
- "build": 32,
- "file": "Obby-Tracker-b32.zip",
- "sha256": "6e9304a00153687a6d80e7e0b0c8a646e96461416dc7961cccb2544fd25038e0",
- "notes": "- Fixed fake fails on a floor you weren't on. They came from tower data that learned a fall as new ground, which can't happen like that anymore\n- It now tells you when a tower's data looks messed up\n- Tower data has a Delete and redo button. Climb the tower again in all jump mode or use a video, and your floors, PB, runs and fails move over\n- Nobody gets to floor 3 in 20 seconds, so it doesn't believe that anymore"
+ "version": "0.39",
+ "build": 33,
+ "file": "Obby-Tracker-b33.zip",
+ "sha256": "9e5d50ecaef627378730b82c6c8bfc104b8d8c72423bbf8dfbd01e9ee5f1a8fe",
+ "notes": "- Skips work now, even ones past a whole floor. It checks the color of the floor you landed on, usually within a second or two\n- It remembers your skips. They're listed in Tower data\n- A skip no longer sets off the warning about messed up tower data"
 }
