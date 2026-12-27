@@ -58,13 +58,14 @@ def main(port, boot):
         def text(x, y, t, col, fo, a="nw"):
             i = c.create_text(x, y, text=t, fill=col, font=fo, anchor=a); return c.bbox(i)[2]
         if j.get("card"):
-            a, b, tone = j["card"]; tone = dict(good="#4ade80", mid="#ffb938", bad="#ff7b7b").get(tone, DIM)
+            a, b, tone, *more = j["card"]; tone = dict(good="#4ade80", mid="#ffb938", bad="#ff7b7b").get(tone, DIM)
             c.create_oval(px(13), px(15), px(22), px(24), fill=tone, width=0); W = max(W, text(px(31), px(9), a, INK, font(16, True)), text(px(31), px(31), b, DIM, font(13))); H = px(58)
+            for t in more: W = max(W, text(px(31), H - px(9), t, INK, font(13))); H += px(17)
         elif f:
             c.create_rectangle(px(10), px(12), px(66), px(50), fill=f["col"], width=0); text(px(38), px(31), str(f["w"]), f["ink"], font(24, True, True), "center")
             x = px(78); e = text(x, px(9), f["floor"], f["fcol"], font(16, True)); W = max(W, text(e, px(9), f["spot"], INK, font(16, True)))
             W = max(W, text(x, px(31), f["what"], DIM, font(13))); H = px(62)
-            for t, col in ((f["why"], INK), (j.get("up") or f.get("fluke"), "#7fe3a1")):
+            for t, col in ((f["why"], INK), (j.get("run"), DIM), (j.get("up") or f.get("fluke"), "#7fe3a1")):
                 if t: W = max(W, text(px(10), H - px(6), t, col, font(13))); H += px(19)
         else: W = max(W, text(x, px(12), "No fails yet", INK, font(15, True))); H = px(44)
         W += px(14)
@@ -90,7 +91,7 @@ def main(port, boot):
             if st["drag"] is None:
                 if st["move"] != j["move"]: st["move"] = j["move"]; style(j["move"])
                 if j["show"] or j["move"]:                            # drawn only while it can be seen
-                    sig = json.dumps([j[k] for k in ("fail", "card", "up", "size", "alpha", "x", "y", "move", "look")])
+                    sig = json.dumps([j[k] for k in ("fail", "card", "up", "run", "size", "alpha", "x", "y", "move", "look")])
                     if sig != st["sig"]: st["sig"] = sig; draw(j); r.update_idletasks()
                 show(j["show"] or j["move"])
             if not st["told"]: st["told"] = True; send("/hello", dict(screen=[r.winfo_screenwidth(), r.winfo_screenheight()], area=area(), window=bool(hwnd() or not WIN)))

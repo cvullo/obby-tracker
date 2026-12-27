@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import desktop, tracker, vision
+from . import desktop, practice, tracker, vision
 from .audio import Sound
 from .store import ffmpeg, mbps, FLAGS
 
@@ -152,7 +152,7 @@ class Live:
     def info(self):
         p = self.prac; t = self.S.db["towers"].get(self.tid or p and p["tower"]) if self.tid or p else None; k = (0, p["rest"].all(p["last"]) and tracker.spans(p["rest"].all(p["last"]), p["start"], p["last"] - p["start"])[1] or 0, 0, p["last"] - p["rest"].last > tracker.AFK) if p else self.afk(time.time() if self.away else None)
         return dict(sound=self.sound.level if self.sound.p else None, status=self.status, error=self.error, focused=self.focused, tower=self.tid, name=t["name"] if t else self.unknown or None, timer=self.timer,
-                    afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None,
+                    afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None, prun=self.prun(), untracked=self.untracked(), tower_p=p["tower"] if p else None,
                     floor=self.S.floor(t, self.pos) if t and self.pos is not None else None, pos=self.pos, learning=self.child is not None, waiting_runs=len(self.todo()) if self.child is None else 0,
                     lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.status in ("practice", "naming", "tracking", "untaught"), name=self.lesson["name"]) if self.lesson else None)
 
@@ -283,19 +283,56 @@ class Live:
             if t - p["last"] > 10 or f is None: self.practice_over()
             return
         if not p:
-            le = self.lesson; p = self.prac = dict(id=uuid.uuid4().hex[:8], start=t, last=t, rest=tracker.Idle(t), tower=le["tid"] if le else tid, name=le["name"] if le else None, strips=[], sure=bool(le), saved=0.0, session=self.sid)
+            le = self.lesson; p = self.prac = dict(id=uuid.uuid4().hex[:8], start=t, last=t, rest=tracker.Idle(t), tower=le["tid"] if le else tid, name=le["name"] if le else None, strips=[], sure=bool(le or tid), saved=0.0, session=self.sid, miss=3 if self.unknown is not None and not tid else 0)
         p["last"] = t; p["n"] = p.get("n", 0) + 1
         if f is None: p["rest"].away(t)
         else:
-            p["rest"].step(t, f["feat"], f.get("go"), self.away)
+            f["idle"] = p["rest"].step(t, f["feat"], f.get("go"), self.away); self.practice_run(p, f)
             if f["strip"] is not None and not self.lesson:
                 p["strips"] = p["strips"][-19:] + [f["strip"]]
                 if len(p["strips"]) == 20 and p["n"] % (100 if p["sure"] else 10) == 0:
                     w, moved = vision.name_mark(p["strips"])
                     with self.S.lock: x = self.S.by_name(w) if moved > 22 else None
+                    if moved > 22: p["miss"] = 0 if x else p["miss"] + 1
                     if x and p["sure"] and x != p["tower"]: self.practice_over(); return self.practicing(t, f, x)     # another tower
+                    if x and x != p["tower"]: p.pop("runs", None)
                     if x: p["tower"], p["sure"] = x, True
         if t - p["saved"] > 15 and t - p["start"] > 5: p["saved"] = t; self.practice_save()
+
+    def prun(self):
+        """The practice run going on (or the last one, until you get going again): from where, how far, its fails, and how earlier ones from about the same spot went"""
+        p = self.prac; r = p and p.get("runs"); u = r and r.run; d = p and p.get("done")
+        if u and u["first"] and (not d or r.best - u["first"][1] >= 1.5): a, b, F, u = u["first"][1], r.best, [[x[1], x[3]] for x in u["falls"]], u["id"]; over = None
+        elif d: a, b, F, u, over = d["from"], d["best"], [x[1:] for x in d["falls"]], d["id"], d["end"]
+        else: return None
+        old = [x for x in list(self.S.db["pruns"].values()) if x["tower"] == p["tower"] and x["id"] != u and abs(x["from"] - a) <= practice.NEAR]
+        return dict(a=a, b=max(a, b), over=over, fails=F, n=len(old), top=max((x["best"] for x in old), default=None))
+
+    def untracked(self):
+        """Practicing in a tower that isn't tracked: its name, "" if that isn't known either, None if it is tracked or still being worked out"""
+        p = self.prac
+        if not p or self.lesson: return None
+        if p["tower"]: return None if self.S.ready(p["tower"]) else self.S.db["towers"][p["tower"]]["name"]
+        return "" if p["miss"] >= 3 else None
+
+    def practice_run(self, p, f):
+        """Splits practice into runs, once it's known which tower this is"""
+        S = self.S
+        if self.lesson: return
+        if not p["tower"] or not p["sure"] and p["n"] < 100: p["early"] = p.get("early", [])[-150:] + [f]; return
+        if "runs" not in p:
+            tid = p["tower"]; p["runs"] = practice.Runs(S.route(tid), S.nets(tid), S.starts(tid), lambda r: self.practice_done(p, r), lambda q: S.at_top(tid, q)) if S.ready(tid) else None
+        r = p["runs"]
+        if not r: return
+        r.route = S.route(p["tower"]); q = p.setdefault("early", []); q.append(f)
+        for x in q[:4]: r.step(x)                        # catches up a little at a time
+        del q[:4]
+
+    def practice_done(self, p, r):
+        S = self.S; idle, afk = tracker.spans(p["rest"].all(p["last"]), r["start"], r["length"])
+        with S.lock: S.db["pruns"][r["id"]] = dict(r, tower=p["tower"], prac=p["id"], start=round(r["start"], 1), idle=idle, afk=min(afk, r["length"])); S.save()
+        if r["end"] != "live": p["done"] = r
+        if r["end"] != "live": self.say("practice run", r["id"], f"{r['from']} to {r['best']}", r["end"], f"{r['length']}s", r["clips"] or "")
 
     def practice_save(self):
         p = self.prac; S = self.S
@@ -305,9 +342,14 @@ class Live:
             s = S.db["sessions"].get(p["session"]); new = p["id"] not in S.db["practice"]
             S.db["practice"][p["id"]] = dict(id=p["id"], tower=p["tower"], name=p["name"], session=p["session"] if s and s["tower"] == p["tower"] else None, start=round(p["start"], 1), length=n, idle=idle, afk=min(afk, n)); S.save()
         if new: self.say("practice or all jump time", p["id"], p["tower"] or p["name"])
+        r = p.get("runs") and p["runs"].look()
+        if r and r["best"] - r["from"] >= 1.5: self.practice_done(p, r)
 
     def practice_over(self):
-        if self.prac: self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
+        if self.prac:
+            p = self.prac
+            if p.get("runs"): [p["runs"].step(x) for x in p.get("early", [])]; p["runs"].end("left"); p["runs"] = None
+            self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
 
     def name(self):
         S = self.S; t = None; w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])

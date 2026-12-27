@@ -87,6 +87,9 @@ class Store:
             with open(self.path, encoding="utf8") as f:
                 self.db.update(json.load(f))
         self.db.setdefault("practice", {})           # time in practice or all jump mode: {id: dict(id, tower or None, name, session, start, length, idle, afk)}
+        self.db.setdefault("pruns", {})              # practice runs, see practice.py. Nothing that's about real runs ever looks in here
+        for r in self.db["pruns"].values():
+            if r["end"] == "live": r["end"] = "cut"
         self.routes = {}; self.version = 0
         for f in self.db["fails"].values():          # data from the first version
             if "reasons" not in f: f["reasons"] = [f.pop("reason")] if f.get("reason") else []
@@ -184,6 +187,20 @@ class Store:
         """Practice and all jump time with the tower it was in. While you're teaching a tower it only has a name, until it's learned"""
         T = {re.sub(r"\W", "", t["name"]).lower(): i for i, t in self.db["towers"].items()}
         return [{**p, "tower": p["tower"] if p["tower"] in self.db["towers"] else T.get(re.sub(r"\W", "", p.get("name") or "").lower())} for p in self.db["practice"].values()]
+
+    def accident(self, i):
+        """The noclip that ended this practice run was an accident: puts it together with what came after"""
+        P = self.db["pruns"]; r = P[i]
+        if r["end"] != "noclip": raise ValueError("Noclip didn't end that run.")
+        gap = r["falls"].pop() if r["falls"] and r["falls"][-1][2] is None else [r["length"], r["best"], None]
+        n = min((x for x in P.values() if x["prac"] == r["prac"] and x["start"] > r["start"]), key=lambda x: x["start"], default=None)
+        if n and n["end"] == "live": raise ValueError("The next run is still going. Try again when it's over.")
+        r["clips"].append([r["length"], round(min(9.9, n["start"] - r["start"] - r["length"]), 1) if n else 0, gap[1]]); r["end"] = "left"
+        if n:
+            d = round(n["start"] - r["start"], 1); mv = lambda L: [[round(x[0] + d, 1), *x[1:]] for x in L]
+            for k in ("line", "falls", "clips"): r[k] = r[k] + mv(n[k])
+            r["idle"], r["afk"] = tracker.spans((r.get("idle") or []) + [[a + d, b + d] for a, b in n.get("idle") or []], 0, d + n["length"])
+            r["length"] = round(d + n["length"], 1); r["best"] = max(r["best"], n["best"]); r["from"] = min(r["from"], n["from"]); r["end"] = n["end"]; del P[n["id"]]
 
     @staticmethod
     def playtime(runs):

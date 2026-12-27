@@ -173,7 +173,7 @@ def state():
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
             tw[tid].pop("ok_drops"); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
-        return dict(towers=tw, update=U.info(), practice=S.practice(), flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
+        return dict(towers=tw, update=U.info(), practice=S.practice(), pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
                     reasons=REASONS, usage=S.usage_soon(), job=job, badges=B.info(), scenes={k: int(os.path.getmtime(v)) for k, v in scenes().items()}, own=list(scenes(True)), wiki=list(scenes(False)), version=S.version + B.version + (U.new or {}).get("build", 0))
 
 
@@ -237,14 +237,34 @@ def doing():
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
     if i == "practice":
         if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
-        n = inf["practice"] or 0; return "Practice or all jump", f"Fails don't count, your time does: {n // 60}:{n % 60:02d}", "mid"
+        r = inf["prun"]
+        if r:
+            t = L.prac and L.prac["tower"]; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
+            F = r["fails"]; n = len(F); best = r["top"] is None or r["b"] > r["top"] + .5
+            line = f"Best from here {f(max(r['top'], r['b']))}, {nth(r['n'] + 1)} run" if r["n"] else "First run from here"
+            if n: q, to = F[-1]; last = "used noclip" if to is None else f"fell {percent(max(.05, 100 * (q - to) / top))}" if top else f"fell {round(q - to)}s"
+            return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at floor {S.floor(S.db['towers'][t], q)}, {f(q)}: {last}" if n else "No fails"
+        if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
+        t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
     if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts by itself when you enter one", "dim"
     if i == "naming": return "New run", "Working out which tower this is", "mid"
-    if i == "untaught": return L.unknown or "Unknown tower", "Not tracked, it has no data yet", "bad"
+    if i == "untaught": return L.unknown or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
     if i == "starting": return "Starting", "Getting a picture of Roblox", "dim"
     if i == "tracking" and L.tid in S.db["towers"]:
         if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
         if latest() is None: return "Tracking " + name(), "No fails yet", "good"
+
+
+def nth(k): return f"{k}{'th' if k % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')}"
+
+
+def this_run():
+    """The run going on: where you are, how far it got, and its fails"""
+    r = L.run and S.db["runs"].get(L.run.get("id")); t = L.tid; p = L.pos
+    if not r or L.status != "tracking" or t not in S.db["towers"]: return ""
+    with S.lock: n = sum(f["run"] == r["id"] and not f["hidden"] for f in S.db["fails"].values())
+    top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x); best = max(r["best"], p or 0)
+    return f"This run: got to {f(best)}, {n or 'no'} fail{'s' * (n != 1)}"
 
 
 def ongoing():
@@ -260,7 +280,7 @@ def ongoing():
 
 def overlay():
     s = S.settings; move = time.time() < OV["move"]; now = doing() if s["ov_status"] else None
-    return dict(boot=BOOT, on=s["overlay"], show=bool(L.focused) and s["live"], move=move, size=s["ov_size"], alpha=min(1, max(.25, s["ov_alpha"] / 100)), x=s["ov_x"], y=s["ov_y"], fail=latest(), card=now, up="" if now or not s["ov_status"] else ongoing(), look=OVC.get(s["theme"]))
+    return dict(boot=BOOT, on=s["overlay"], show=bool(L.focused) and s["live"], move=move, size=s["ov_size"], alpha=min(1, max(.25, s["ov_alpha"] / 100)), x=s["ov_x"], y=s["ov_y"], fail=latest(), card=now, up="" if now or not s["ov_status"] else ongoing(), run="" if now or not s["ov_status"] else this_run(), look=OVC.get(s["theme"]))
 
 
 def overlay_keeper(port):
@@ -360,6 +380,11 @@ def post(path, b):
             S.usage()
         elif path == "/api/clips/clear":
             n = S.clear_clips(float(b["below"]), b.get("tower")); S.save(); return dict(deleted=n)
+        elif path == "/api/prun":
+            r = db["pruns"][b["id"]]
+            if r["end"] == "live": raise ValueError("That run is still going.")
+            if b.get("do") == "accident": S.accident(b["id"])
+            elif b.get("do") == "delete": del db["pruns"][b["id"]]
         elif path == "/api/run":
             if db["runs"][b["id"]]["end"] in ("live", "practice"): raise ValueError("That run can't be marked.")
             S.mark_win(b["id"], bool(b["win"]), "you")
@@ -443,7 +468,7 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/storage":
                 with S.lock: return self.send(200, dict(groups=S.storage(), limit=S.settings["limit_gb"] * 1e9))
             if p == "/api/lines":
-                with S.lock: return self.send(200, {i: S.db["runs"][i]["line"] for i in up.parse_qs(u.query).get("runs", [""])[0].split(",") if i in S.db["runs"]})
+                with S.lock: return self.send(200, {i: (S.db["runs"].get(i) or S.db["pruns"][i])["line"] for i in up.parse_qs(u.query).get("runs", [""])[0].split(",") if i in S.db["runs"] or i in S.db["pruns"]})
             if p == "/api/log":
                 try:
                     with open(os.path.join(S.root, "live_log.txt"), encoding="utf8", errors="replace") as f: t = "".join(f.readlines()[-200:])

@@ -395,12 +395,22 @@ class Mode:
         return self.on
 
 
+def noclip(f):
+    """Practice mode's toolbar has the tool you're holding inside a thick light blue frame. Noclip is the first of the five.
+    -> whether noclip is on"""
+    if f.shape[0] != 1080: return False
+    c = f.shape[1] // 2; p = f[985:1080, c - 200:c - 60, :3].astype(np.int16); b, g, r = p[..., 0], p[..., 1], p[..., 2]
+    m = (b > 215) & (b - r > 70) & (b - g > 60) & (r > 85) & (g > 95)            # the frame is one flat color
+    s = m[20:90, 19:89]; ring = np.ones((70, 70), bool); ring[8:-8, 8:-8] = False; ring[:9, :12] = False; edge = s[ring].mean(); inside = s[14:-14, 14:-14].mean()
+    return bool(edge > .72 and inside < .35)
+
+
 def look(frame, layout):
     """Everything needed from one picture. A thumbnail is only kept for one in five (about one a second)."""
     global _looked
     _looked += 1
     hud, timer = layout(frame); v = small_view(view1080(frame))
-    return dict(timer=timer, strip=name_strip(hud), feat=fingerprint_small(v), go=moving(frame), blue=blue_text(frame), jpg=thumb_small(v) if _looked % 5 == 1 else b"")
+    return dict(timer=timer, strip=name_strip(hud), feat=fingerprint_small(v), go=moving(frame), blue=blue_text(frame), clip=noclip(frame), jpg=thumb_small(v) if _looked % 5 == 1 else b"")
 
 
 def read_video(path, progress=lambda f: None):
