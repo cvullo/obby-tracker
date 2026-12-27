@@ -475,7 +475,7 @@ class H(BaseHTTPRequestHandler):
                 with open(scenes()[m[1]], "rb") as f: return self.send(200, f.read(), "image/jpeg", [("Cache-Control", "max-age=864000")])
             if p == "/api/tea": return self.send(200, badges.GAME)
             if p in FONTS:
-                with open(os.path.join(HERE, "fonts", FONTS[p]), "rb") as f: return self.send(200, f.read(), "font/" + FONTS[p].split(".")[1], [("Cache-Control", "max-age=864000")])
+                with open(os.path.join(HERE, "scenes", FONTS[p]), "rb") as f: return self.send(200, f.read(), "font/" + FONTS[p].split(".")[1], [("Cache-Control", "max-age=864000")])
             if p == "/avatar.png":
                 try:
                     with open(os.path.join(S.root, "avatar.png"), "rb") as f: return self.send(200, f.read(), "image/png")

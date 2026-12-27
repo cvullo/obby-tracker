@@ -17,7 +17,7 @@ def main(port, boot):
         except Exception: pass
         u.GetParent.restype = w.HWND; u.GetParent.argtypes = [w.HWND]; u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
         u.SetWindowPos.argtypes = [w.HWND, w.HWND] + [ctypes.c_int] * 4 + [w.UINT]; u.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]; u.SetWindowLongW.argtypes = [w.HWND, ctypes.c_int, w.LONG]
-    fonts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")          # the game's own lettering, only for this window
+    fonts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenes")          # the game's own lettering, only for this window
     if WIN:
         for x in ("ubuntu.ttf", "ubuntub.ttf"): ctypes.windll.gdi32.AddFontResourceExW(ctypes.c_wchar_p(os.path.join(fonts, x)), 0x10, 0)
     r = tk.Tk(); r.withdraw(); r.title("Obby Tracker overlay"); r.overrideredirect(True); r.configure(bg=BG0); r.attributes("-topmost", True)
