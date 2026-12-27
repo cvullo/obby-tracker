@@ -7,7 +7,7 @@ It only looks at your screen, like a recorder does. It never touches Roblox.
 ## Install (Windows)
 
 1. Install [Python 3.12](https://www.python.org/downloads/) and tick **Add python.exe to PATH**.
-2. Download the newest `Obby-Tracker-b….zip` from [Releases](https://github.com/cvullo/obby-tracker/releases/latest).
+2. [Download Obby Tracker](https://github.com/cvullo/obby-tracker/raw/main/release/Obby-Tracker-b25.zip).
 3. Unzip it somewhere normal, like Documents.
 4. Open **Obby Tracker.exe**. The first start downloads what it needs, which takes a few minutes.
 

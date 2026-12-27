@@ -1,15 +1,15 @@
 """Looks for a newer version on the page it's published on, and installs it when you say so. Your data folder is never touched.
-A version is a GitHub release with one file, Obby-Tracker-b<build>.zip."""
+What's newest is in release/latest.json there: {version, build, file, sha256, notes}, with the file next to it."""
 import hashlib, io, json, os, re, shutil, threading, time, urllib.request, zipfile
 from . import version
 
 HERE = os.path.dirname(os.path.abspath(__file__)); HOME = os.path.dirname(HERE)
-API = os.environ.get("OBBY_UPDATES") or "https://api.github.com/repos/{}/releases/latest"
+PAGE = os.environ.get("OBBY_UPDATES") or "https://raw.githubusercontent.com/{}/main/release/"
 TOP = {"run.py", "requirements.txt", "README.txt", "Start.bat", "Obby Tracker.exe"}; EVERY = 3 * 3600; MOST = 80_000_000
 
 
 def get(url, most):
-    q = urllib.request.Request(url, headers={"User-Agent": "ObbyTracker/" + version.VERSION, "Accept": "application/vnd.github+json" if "/releases/" in url and not url.endswith(".zip") else "*/*"})
+    q = urllib.request.Request(url, headers={"User-Agent": "ObbyTracker/" + version.VERSION, "Cache-Control": "no-cache"})
     with urllib.request.urlopen(q, timeout=30) as r: b = r.read(most + 1)
     if len(b) > most: raise ValueError("That update is bigger than it should be.")
     return b
@@ -32,8 +32,9 @@ class Updates:
         """-> True if there's a newer version"""
         if not self.on: return False
         try:
-            j = json.loads(get(API.format(version.REPO), 2_000_000)); a = next(((m, x) for x in j.get("assets", []) if (m := re.fullmatch(r"Obby-Tracker-b(\d+)\.zip", x["name"]))), None); self.error = ""
-            self.new = dict(version=str(j["tag_name"]).lstrip("v")[:20], notes=str(j.get("body") or "")[:4000], build=int(a[0][1]), url=a[1]["browser_download_url"], digest=str(a[1].get("digest") or "")) if a and int(a[0][1]) > version.BUILD else None
+            page = PAGE.format(version.REPO); j = json.loads(get(page + "latest.json", 2_000_000)); n = int(j["build"]); self.error = ""
+            if not re.fullmatch(r"Obby-Tracker-b\d+\.zip", j["file"]) or not re.fullmatch(r"[0-9a-f]{64}", j["sha256"]): raise ValueError("latest.json isn't right")
+            self.new = dict(version=str(j["version"]).lstrip("v")[:20], notes=str(j.get("notes") or "")[:4000], build=n, url=page + j["file"], sha=j["sha256"]) if n > version.BUILD else None
         except Exception as e: self.error = "Couldn't look for updates. Check your internet."; self.say("update check failed", repr(e)[:200])
         self.at = time.time(); return bool(self.new)
 
@@ -45,7 +46,7 @@ class Updates:
             self.busy = True
             try:
                 b = get(n["url"], MOST)
-                if n["digest"].startswith("sha256:") and hashlib.sha256(b).hexdigest() != n["digest"][7:]: raise ValueError("The download got damaged. Try again.")
+                if hashlib.sha256(b).hexdigest() != n["sha"]: raise ValueError("The download got damaged. Try again.")
                 with zipfile.ZipFile(io.BytesIO(b)) as z:
                     F = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir() and i.file_size < MOST}
                 F = {k.split("/", 1)[1] if k.startswith("Obby Tracker/") else k: v for k, v in F.items()}; bad = [k for k in F if not allowed(k)]

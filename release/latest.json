@@ -1,0 +1,7 @@
+{
+ "version": "0.25",
+ "build": 25,
+ "file": "Obby-Tracker-b25.zip",
+ "sha256": "06f6e604a27a1d5f62a5de2cba2516f9b3525b59bb48d142dd6f76c819f66acf",
+ "notes": "- First version for everyone\n- Tracks fails and completions in The Eternal Abyss towers live\n- Clips of important fails, and of fails you react to\n- Guesses why you fell and compares it with times you made the jump\n- Flukes, stats, sessions and playtime with and without AFK"
+}
