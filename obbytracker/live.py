@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import desktop, practice, tracker, vision
+from . import desktop, practice, tracker, vision, ways
 from .audio import Sound
 from .store import ffmpeg, mbps, FLAGS
 
@@ -232,7 +232,9 @@ class Live:
             self.shut()
 
     def shut(self):
-        self.keep_moves()
+        self.keep_moves(); p = self.prac
+        if p and p.get("runs") and self.moves and p["last"] > p.get("cut", 0):      # the small video is about to go, so what's in it is set aside now
+            k, F = p["runs"].so_far(); self.practice_wins(p, k, F); p["cut"] = p["last"]; self.practice_flush(p)
         for k in ("feed", "small", "moves"):
             if getattr(self, k): getattr(self, k).close(); setattr(self, k, None)
 
@@ -321,17 +323,57 @@ class Live:
         if self.lesson: return
         if not p["tower"] or not p["sure"] and p["n"] < 100: p["early"] = p.get("early", [])[-150:] + [f]; return
         if "runs" not in p:
-            tid = p["tower"]; p["runs"] = practice.Runs(S.route(tid), S.nets(tid), S.starts(tid), lambda r: self.practice_done(p, r), lambda q: S.at_top(tid, q), S.tops().get(tid), lambda a, b: S.fine_drop(tid, a, b)) if S.ready(tid) else None
+            tid = p["tower"]; p["runs"] = practice.Runs(S.route(tid), S.nets(tid), S.starts(tid), lambda r, k=(), F=(): self.practice_done(p, r, k, F), lambda q: S.at_top(tid, q), S.tops().get(tid), lambda a, b: S.fine_drop(tid, a, b), lambda V: self.practice_learn(p, V)) if S.ready(tid) else None
         r = p["runs"]
         if not r: return
         r.route = S.route(p["tower"]); q = p.setdefault("early", []); q.append(f)
         for x in q[:4]: r.step(x)                        # catches up a little at a time
         del q[:4]
 
-    def practice_done(self, p, r):
+    def practice_learn(self, p, V):
+        """You got past a spot in a way that looked new: from now on it knows that way too. Saved by the learning program later"""
+        S = self.S; n = 0
+        with S.lock:
+            o = S.route(p["tower"]).own
+            for q, f, jpg in V:
+                if q < o.end - .5 and (np.abs(o.arrays()[1] - q) < .25).sum() < tracker.PER_BIN * 3 and o.find(f, q, 6)[1] < tracker.SURE: o.put(q, f); p.setdefault("learn", []).append((q, f)); n += 1
+        if n: self.say("practice taught", n, f"new views around {V[0][0]:.0f} to {V[-1][0]:.0f}")
+
+    def practice_wins(self, p, K, F):
+        """Remembers where you were and which moments to read your keys from"""
+        cut = p.get("cut", 0); p["known"] = p.get("known", []) + [tuple(k) for k in K]
+        p["wins"] = p.get("wins", []) + [w for w in ways.moments(self.S.db, p["tower"], K, F) if w[1] - 1 > cut]
+
+    def practice_flush(self, p):
+        """Hands what practice taught it, and the moments around your tries, to the programs that read them when there's time"""
+        L, W, K, tid = p.pop("learn", []), p.pop("wins", []), p.pop("known", []), p["tower"]; stamp = f"{p['id']}_{int(time.time())}"; p["flushed"] = p["last"]
+        if L:
+            fs = [dict(t=q, timer=None, feat=f) for q, f in L]; f = os.path.join(self.pend, stamp + ".npz")
+            threading.Thread(target=lambda: tracker.save_run(f, fs, dict(kind="ways", tid=tid, rid=p["id"], end="practice")), daemon=True).start()
+        feed = self.moves
+        if K: self.S.known_moves(p["id"], K)
+        if not W or not feed: return
+        M = []
+        for a, b in sorted(W):
+            if M and a <= M[-1][1] + .5: M[-1][1] = max(M[-1][1], b)
+            else: M.append([a, b])
+        path = os.path.join(self.pend, stamp + ".ts"); meta = dict(rid=p["id"], tid=tid, src=path, wins=M, practice=True)
+        try: feed.__enter__()
+        except ValueError: return
+        def go():
+            try:
+                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(M[0][0], M[-1][1], path, False)
+                with open(path + ".json", "w", encoding="utf8") as f: json.dump(meta, f)
+            except Exception as e: self.say("practice movements not kept", e)
+            finally: feed.__exit__()
+        threading.Thread(target=go, daemon=True).start()
+
+    def practice_done(self, p, r, K=(), F=()):
         S = self.S; idle, afk = tracker.spans(p["rest"].all(p["last"]), r["start"], r["length"])
         with S.lock: S.db["pruns"][r["id"]] = dict(r, tower=p["tower"], prac=p["id"], start=round(r["start"], 1), idle=idle, afk=min(afk, r["length"])); S.save()
-        if r["end"] != "live": p["done"] = r
+        if r["end"] != "live":
+            p["done"] = r; self.practice_wins(p, K, F)
+            if p["last"] - p.get("flushed", p["start"]) > 480: self.practice_flush(p)
         if r["end"] != "live": self.say("practice run", r["id"], f"{r['from']} to {r['best']}", r["end"], f"{r['length']}s", r["clips"] or "")
 
     def practice_save(self):
@@ -348,7 +390,7 @@ class Live:
     def practice_over(self):
         if self.prac:
             p = self.prac
-            if p.get("runs"): [p["runs"].step(x) for x in p.get("early", [])]; p["runs"].end("left"); p["runs"] = None
+            if p.get("runs"): [p["runs"].step(x) for x in p.get("early", [])]; p["runs"].end("left"); p["runs"] = None; self.practice_flush(p)
             self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
 
     def name(self):
@@ -540,7 +582,8 @@ class Live:
             try: j = json.load(open(p, encoding="utf8"))
             except ValueError: j = None
             if j and self.run and j["rid"] == self.run.get("id"): continue           # still climbing
-            err = "unreadable" if not j or j["rid"] not in self.S.db["runs"] else None
+            if j and j.get("practice") and rest and self.prac and self.focused and len(L) < 4: continue
+            err = "unreadable" if not j or j["rid"] not in self.S.db["runs"] and not j.get("practice") else None
             try:
                 if not err: t = time.time(); err = self.S.run_moves(dict(j, rest=rest), IDLE, lambda c: setattr(self, "child", c)); self.say("movements read", j["rid"], f"{time.time() - t:.0f}s", err or "")
             finally:
@@ -591,11 +634,13 @@ class Live:
             finally:
                 self.child = None; self.route_busy = False
                 try:                              # the last few runs stay, so a mistake can be looked into
-                    d = os.path.join(S.root, "recent"); os.makedirs(d, exist_ok=True); os.replace(p, os.path.join(d, ("" if meta else "bad_") + t[0]))
-                    n = 0
-                    for i, x in enumerate(sorted((x for x in os.listdir(d) if not x.startswith("lesson_")), key=lambda x: -os.path.getmtime(os.path.join(d, x)))):
-                        n += os.path.getsize(os.path.join(d, x))
-                        if i and (i > 2 or n > 120e6): os.remove(os.path.join(d, x))
+                    if meta and meta.get("kind") == "ways": os.remove(p)
+                    else:
+                        d = os.path.join(S.root, "recent"); os.makedirs(d, exist_ok=True); os.replace(p, os.path.join(d, ("" if meta else "bad_") + t[0]))
+                        n = 0
+                        for i, x in enumerate(sorted((x for x in os.listdir(d) if not x.startswith("lesson_")), key=lambda x: -os.path.getmtime(os.path.join(d, x)))):
+                            n += os.path.getsize(os.path.join(d, x))
+                            if i and (i > 2 or n > 120e6): os.remove(os.path.join(d, x))
                 except OSError: pass
 
     def learned(self, j):
@@ -604,6 +649,7 @@ class Live:
         r = tracker.Route.load(new); r.guide = S.route(tid).guide
         with S.lock:
             S.routes[tid] = r; S.save_route(tid)
+            for q, f in (self.prac or {}).get("learn", []) if (self.prac or {}).get("tower") == tid else (): r.own.put(q, f)
             if rid in S.db["runs"]:
                 have = [f for f in S.db["fails"].values() if f["run"] == rid]
                 for x in j["fails"]:
@@ -611,9 +657,11 @@ class Live:
                 R = S.db["runs"][rid]; line, best = R["line"], R["best"]; S.finish_run(rid, [tuple(k) for k in j["known"]])
                 if line and (not R["line"] or line[0][0] < R["line"][0][0] - 5): R["line"] = [x for x in line if not R["line"] or x[0] < R["line"][0][0]] + R["line"]   # only part of the run was in that file
                 R["best"] = max(best, R["best"])
-            S.known_moves(rid, j["known"]); S.save()
+            if "known" in j: S.known_moves(rid, j["known"])
+            S.save()
         try: os.remove(new)
         except OSError: pass
+        if j.get("kind") == "ways": return self.say("learned", j["added"], "new views from practice")
         self.say("learned from run", rid, "route", round(r.own.end, 1))
 
 
@@ -624,6 +672,12 @@ def learn_job(root, path, rest):
         if rest and d > .02: time.sleep(d * rest); mark[0] = time.perf_counter()
     fs, m = tracker.load_run(path); p = os.path.join(root, "routes", m["tid"] + ".npz")
     r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route()
+    if m.get("kind") == "ways":                          # new ways of doing jumps, from practice. Their positions are already known
+        n = 0
+        for f in fs:
+            pause()
+            if r.own.find(f["feat"], f["t"], 6)[1] < tracker.SURE: r.own.put(f["t"], f["feat"]); n += 1
+        r.guide = tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz")); return print(json.dumps(dict(m, added=n)))
     had = r.own.end; tracker.learn(r, fs, m["end"] == "reset", pause)
     db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); w = tracker.Follow([n["at"] for n in db["towers"].get(m["tid"], {}).get("nets", [])])
     for f in fs: w.step(f["t"], f["feat"], r, f.get("go"), f.get("idle")); pause()

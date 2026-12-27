@@ -87,6 +87,7 @@ class Store:
             with open(self.path, encoding="utf8") as f:
                 self.db.update(json.load(f))
         self.db.setdefault("practice", {})           # time in practice or all jump mode: {id: dict(id, tower or None, name, session, start, length, idle, afk)}
+        self.db.setdefault("ways", {})               # {tower: the jumps you do in more than one way}, see ways.py
         self.db.setdefault("pruns", {})              # practice runs, see practice.py. Nothing that's about real runs ever looks in here
         for r in self.db["pruns"].values():
             if r["end"] == "live": r["end"] = "cut"
@@ -596,7 +597,8 @@ class Store:
             started(c); out, err = c.communicate()
             if c.returncode: return err[-600:].decode(errors="replace") or "stopped"
             with self.lock:
-                for i, x in json.loads(out).items():
+                out = json.loads(out); self.db["ways"].update(out.pop("_ways", {}))
+                for i, x in out.items():
                     if i in self.db["fails"]: self.db["fails"][i].update(x); x.get("flung") and self.was_flung(self.db["fails"][i])
                 self.think(); self.save()
         finally:

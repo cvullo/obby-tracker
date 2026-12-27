@@ -1,7 +1,7 @@
 """Keeps your movements from every run, compares fails with your successful tries, and keeps the guesses up to date."""
 import glob, json, os, re, sys, time
 import numpy as np
-from . import guess
+from . import guess, ways
 
 SHOW = .30          # below this it says it isn't sure
 
@@ -122,6 +122,11 @@ def job(root, path):
     def pause():
         d = time.perf_counter() - mark[0]
         if j.get("rest") and d > .02: time.sleep(d * j["rest"]); mark[0] = time.perf_counter()
+    if j.get("practice"):                          # only the moments around your tries, the rest isn't needed
+        for a, b in j["wins"]:
+            r = moves.read(j["src"], max(0, a - j["t0"]), b - a, pause=pause)
+            if len(r["keys"]) > 60: save_moves(root, j["rid"], r, max(a, j["t0"]))
+        return print(json.dumps({"_ways": {j["tid"]: ways.jumps(db, lib, j["tid"])}}))
     r = moves.read(j["src"], j.get("start"), j.get("length") or (7.6 if j.get("fail") else None), pause=pause if j.get("gentle", True) else None); out = {}
     if len(r["keys"]) > 60:
         if j.get("fail"):
@@ -141,6 +146,7 @@ def job(root, path):
                     s = study(db, lib, f); pause()
                     if s: out[f["id"]] = s
                     if f["run"] == j["rid"] and "flung" not in f and big(f) and f["t"] > j["t0"]: out.setdefault(f["id"], {})["flung"] = moves.flung(j["src"], f["t"] - j["t0"]); pause()
+        if not j.get("fail") and "spot" not in j: out["_ways"] = {j["tid"]: ways.jumps(db, lib, j["tid"])}
     print(json.dumps(out))
 
 

@@ -1,6 +1,6 @@
 """Practice runs: like startpos runs in Geometry Dash. One starts wherever you begin climbing and ends when you use noclip, fall below
 where it started, or stop practicing. They're kept apart from real runs in every way."""
-import uuid
+import bisect, uuid
 import numpy as np
 from . import tracker
 
@@ -17,26 +17,41 @@ class Follow(tracker.Follow):
 
 
 class Runs:
-    """Feed it every picture while you're practicing. over(run) is called with each finished run."""
+    """Feed it every picture while you're practicing. over(run, where you were [(time, position)], fails [(last seen climbing, back down, position)]) is called with each finished run."""
 
-    def __init__(self, route, nets, starts, over, top=lambda p: "no", end=None, ok=lambda a, b: False):
-        """end: how far up the win pad is, if that's known. ok(from, to): did you say a drop like that isn't a fail?"""
+    def __init__(self, route, nets, starts, over, top=lambda p: "no", end=None, ok=lambda a, b: False, learn=None):
+        """learn(views): new views from stretches you climbed, as [(position, view, picture)]. end: how far up the win pad is, if that's known. ok(from, to): did you say a drop like that isn't a fail?"""
         self.route, self.nets, self.starts, self.over, self.top, self.pad, self.ok = route, nets, starts, over, top, end, ok
-        self.seen = []; self.spots = []; self.wait = False      # the last minute of pictures, and what it looked like after each fall
+        self.learn = learn; self.seen = []; self.spots = []; self.wait = False      # the last minute of pictures, and what it looked like after each fall
         self.run = None; self.clip = None; self.recent = []; self.timer = None; self.fresh()
 
     def fresh(self, frames=()):
         """A new try from here on"""
-        self.run = dict(id=uuid.uuid4().hex[:8], fo=Follow(self.nets, self.starts), first=None, falls=[], clips=[], last=None, go=0, idle=None, cp=set(), look=[])
+        self.run = dict(id=uuid.uuid4().hex[:8], fo=Follow(self.nets, self.starts), first=None, falls=[], clips=[], last=None, go=0, idle=None, cp=set(), look=[], land={}, blank=[])
         for f in frames: self.feed(self.run, f)
 
     def feed(self, r, f):
         q = r["fo"].step(f["t"], f["feat"], self.route, f.get("go"), f.get("idle"), f.get("jpg") or b""); r["last"] = f["t"]; r["go"] += bool(f.get("go"))
         if not self.seen or f["t"] > self.seen[-1][0]: self.seen = self.seen[-300:] + [(f["t"], q, f["feat"].thumb)]
+        if q is None and self.learn and f.get("go") is not False and not f.get("idle") and len(f["feat"].des) >= 60: r["blank"] = r["blank"][-600:] + [f]
+        if r["blank"] and f["t"] - r["blank"][0]["t"] > 12: self.new_ways(r, f["t"] - 6)
         if r["first"] is None:
             k = r["fo"].known(6)
             if len(k) >= 3: r["first"] = k[0]
         return q
+
+    def new_ways(self, r, till=1e18):
+        """Views it didn't know, between two spots it does: if you climbed from one to the other, that's how the jump looks done this way"""
+        k = r["fo"].known(400); T = [x[0] for x in k]; out = []; keep = []
+        for f in r["blank"]:
+            if f["t"] > till: keep.append(f); continue
+            i = bisect.bisect(T, f["t"])
+            if not 0 < i < len(k): continue
+            (a, p), (b, q) = k[i - 1], k[i]
+            if b - a > 8 or q - p < .6 or not .25 < (q - p) / (b - a) < 2.2 or any(x[0] < b and x[2] > a for x in r["falls"]): continue
+            out.append((p + (f["t"] - a) * (q - p) / (b - a), f["feat"], f.get("jpg") or b""))
+        r["blank"] = keep
+        if out: self.learn(out)
 
     @property
     def pos(self):
@@ -110,7 +125,7 @@ class Runs:
 
     def fell(self):
         r = self.run; fo = r["fo"]
-        for x in fo.new_fails(): r["falls"].append(x); r["look"].append(x)
+        for x in fo.new_fails(): r["falls"].append(x); r["look"].append(x); r["land"][x[0]] = x[2]
         self.checkpoints(r["last"]); r["falls"] = [x for x in r["falls"] if x[0] in r["cp"] or x in r["look"] or x[3] is None or not self.ok(x[1], x[3])]
         while fo.more:
             a, b = fo.more.pop(); r["falls"] = [b if x[:2] == a[:2] else x for x in r["falls"]]
@@ -120,6 +135,11 @@ class Runs:
         if x in r["look"] and x[0] not in r["cp"] and self.ok(x[1], x[3]): return      # wait and see whether that was a checkpoint
         if x[3] < r["first"][1] - BACK:                  # below where it started: what you climb from there is a new one
             self.end("fell"); self.fresh([f for f in self.recent if f["t"] >= x[2] - .1])
+
+    def so_far(self):
+        """The same as over() gets, for the run that's still going"""
+        r = self.run
+        return (r["fo"].known(), [(x[0], max(x[0], r["land"].get(x[0], x[0])), x[1]) for x in r["falls"]]) if r and r["first"] else ([], [])
 
     def look(self):
         """The run going on right now, as it would be saved. None if you haven't got going yet"""
@@ -136,11 +156,12 @@ class Runs:
             done = r["falls"] and fo.cur and fo.cur[0] < r["falls"][-1][2] + 1.5       # that fall was already seen
             idle = c and c["calm"] and not done and k and q - r["first"][1] < 1.5       # only stood there and flew on
             if idle and not r["falls"]: return
-            if not done: r["falls"].append((a, q, end, None if why == "noclip" else 0.0))
+            if not done: r["falls"].append((a, q, end, None if why == "noclip" else 0.0)); r["land"][a] = end
         s = self.sum(r, why, c["a"] if c else None)
         if s["best"] - s["from"] < 1.5 and (why == "left" or not s["falls"] or r["go"] < 3 or s["length"] < 1): return      # didn't try anything
         if why in ("left", "live") and self.top(s["best"]) == "yes": s["end"] = "top"
-        self.over(s)
+        if r["blank"]: self.new_ways(r)
+        self.over(s, k, [(x[0], max(x[0], r["land"].get(x[0], x[0])), x[1]) for x in r["falls"]])
 
     def sum(self, r, why, till=None):
         p = self.peak(r); k = [x for x in r["fo"].known() if x[1] <= p + .5 and (till is None or x[0] <= till + .1)]; a = r["first"][0]; b = max(a, till or r["last"])

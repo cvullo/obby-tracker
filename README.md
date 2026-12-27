@@ -21,6 +21,17 @@ Windows may say it doesn't know the program. Press **More info**, then **Run any
 
 Play with the run timer visible. Guessing why you fell also needs the game's key display on screen.
 
+The **How it works** page inside the program explains everything: what the words mean, every page, practice runs and the overlay.
+
+## What it does
+
+- Tracks real runs live: fails, completions, PB, playtime with and without AFK
+- Guesses why you fell from your keys and turns, and learns from what you tell it
+- Practice runs from anywhere in the tower, like startpos runs, with checkpoints and noclip marked
+- Compares different ways of doing the same jump
+- Clips important fails, and the ones you react to
+- A small overlay on top of the game
+
 ## Updates
 
 A button shows up in the program when there's a new version. Your fails, clips and settings stay on your PC and are never sent anywhere.
