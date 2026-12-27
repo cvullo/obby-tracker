@@ -169,10 +169,10 @@ def state():
             r = S.route(tid); sc = S.scale(tid); pb, hand, best = S.pb(tid); u = S.undo.get(tid)
             fl = [{**f, "auto": None if sc.auto[f["n"]] is None else round(sc.auto[f["n"]], 1), "worth": round(sc.value[f["n"]], 1),
                    "measured": sc.measured.get(f["n"]), "fails_n": sc.counts.get(f["n"], 0), "pun_now": sc.pun[f["n"]]} for f in t["floors"]]
-            tw[tid] = {**t, "floors": fl, "length": round(r.length, 1), "own": round(r.own.end, 1), "guide": len(r.guide) > 0, "views": len(r.own) + len(r.guide),
+            tw[tid] = {**t, "floors": fl, "length": round(r.length, 1), "own": round(r.own.end, 1), "guide": len(r.guide) > 0, "views": 0 if t.get("redo") else len(r.own) + len(r.guide), "redo": bool(t.get("redo")), "wrong": [] if t.get("redo") else S.wrong(tid),
                        "name_mark": bool(t["name_mark"]), "ready": S.ready(tid), "pb": dict(pos=round(pb, 1), hand=hand, best=round(best, 1)), "undo": u[-1][0] if u else None,
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
-            tw[tid].pop("ok_drops"); tw[tid].pop("spots")
+            tw[tid].pop("ok_drops"); tw[tid].pop("checked", None); tw[tid].pop("odd", None); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
         return dict(towers=tw, update=U.info(), practice=S.practice(), ways=S.db["ways"], pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "falls": S.falls(r), "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
                     reasons=REASONS, usage=S.usage_soon(), job=job, badges=B.info(), scenes={k: int(os.path.getmtime(v)) for k, v in scenes().items()}, own=list(scenes(True)), wiki=list(scenes(False)), version=S.version + B.version + (U.new or {}).get("build", 0))
@@ -401,6 +401,9 @@ def post(path, b):
             S.mark_win(b["id"], bool(b["win"]), "you")
         elif path == "/api/tower":
             t = db["towers"][b["id"]]
+            if "redo" in b:
+                if L.tid == t["id"]: raise ValueError("You're in this tower right now. Leave it first.")
+                S.redo(t["id"], bool(b["redo"])); L.say("redo", t["name"], b["redo"])
             if "go" in b: t["go"] = bool(b["go"])
             if "pun_auto" in b: S.remember(t["id"], "punishment from fails"); t["pun_auto"] = bool(b["pun_auto"])
             for k in ("name", "short"):

@@ -5,7 +5,7 @@ import collections, json, os, shutil, subprocess, sys, tempfile, threading, time
 import numpy as np, cv2
 from . import desktop, keys, practice, tracker, vision, ways
 from .audio import Sound
-from .store import ffmpeg, mbps, FLAGS
+from .store import ffmpeg, floor_colors, mbps, FLAGS
 
 FPS, SEG = 5, 2                        # pictures looked at a second, seconds per saved piece
 SMALL = 1380                           # pieces of the small video kept (46 minutes, at most about 0.8 GB)
@@ -459,7 +459,7 @@ class Live:
             if t is None and self.unknown is None and len(self.fs) >= 290: self.unknown = ""
             if t is None: return
             if not S.ready(t): self.unknown = S.db["towers"][t]["name"]; return
-            self.tid = t; self.fo = tracker.Follow(S.nets(t), S.starts(t)); self.miss = {}; self.status = "tracking"
+            self.tid = t; self.fo = tracker.Follow(S.nets(t), S.starts(t)); self.fo.zero = self.run["off"]; self.miss = {}; self.status = "tracking"
             if self.sid is None or S.db["sessions"].get(self.sid, {}).get("tower") != t: self.sid = S.session(t, self.fs[0]["t"])
             # same clock as a run that was cut off (the program restarted, or lost sight of it): carry that one on
             old = next((r for r in S.db["runs"].values() if r["file"] == "live" and r["tower"] == t and r["end"] not in ("reset", "win") and abs(r["t0"] - self.run["off"]) < 1.5), None)
@@ -477,6 +477,7 @@ class Live:
             if q is not None: self.pos = q
             x["strip"] = None
         for x in self.fo.new_fails(): self.fail(x)
+        while self.fo.odd: at = self.fo.odd.pop(); self.S.odd(self.tid, at, self.fo.now - self.fo.zero); self.say("tower data looks wrong at", round(min(at)), "to", round(max(at)), "seen", round(self.fo.now - self.fo.zero), "s into the run")
         while self.fo.more:                              # a fall that turned out to go further down
             a, b = self.fo.more.pop(); f = self.found(a)
             if f: f["to"], f["landed_t"] = round(b[3], 1), round(b[2], 2); self.S.save(); self.say("fail", f["id"], "went on to", f["to"])
@@ -741,6 +742,7 @@ class Live:
     def learned(self, j):
         S = self.S; tid, rid = j["tid"], j["rid"]; new = os.path.join(S.root, "routes", tid + ".new.npz")
         if tid not in S.db["towers"]: return
+        if j.get("skip"): return self.say("didn't learn from", rid, j["skip"])
         r = tracker.Route.load(new); r.guide = S.route(tid).guide
         with S.lock:
             S.routes[tid] = r; S.save_route(tid)
@@ -757,6 +759,7 @@ class Live:
         try: os.remove(new)
         except OSError: pass
         if j.get("kind") == "ways": return self.say("learned", j["added"], "new views from practice")
+        if j.get("mixed"): self.say("nothing new kept from", rid, "a lower floor showed up on a higher one")
         self.say("learned from run", rid, "route", round(r.own.end, 1))
 
 
@@ -766,15 +769,18 @@ def learn_job(root, path, rest):
         d = time.perf_counter() - mark[0]
         if rest and d > .02: time.sleep(d * rest); mark[0] = time.perf_counter()
     fs, m = tracker.load_run(path); p = os.path.join(root, "routes", m["tid"] + ".npz")
-    r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route()
+    r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route(); db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); tw = db["towers"].get(m["tid"]) or {}
+    if tw.get("redo"): return print(json.dumps(dict(m, skip="the tower is being redone")))
     if m.get("kind") == "ways":                          # new ways of doing jumps, from practice. Their positions are already known
         n = 0
         for f in fs:
             pause()
             if r.own.find(f["feat"], f["t"], 6)[1] < tracker.SURE: r.own.put(f["t"], f["feat"]); n += 1
         r.guide = tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz")); return print(json.dumps(dict(m, added=n)))
-    had = r.own.end; tracker.learn(r, fs, m["end"] == "reset", pause)
-    db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); w = tracker.Follow([n["at"] for n in db["towers"].get(m["tid"], {}).get("nets", [])])
+    had = r.own.end; before = r.copy(); tracker.learn(r, fs, m["end"] == "reset", pause)
+    st, F = sorted(f["start"] for f in tw.get("floors", []) if f["start"] is not None), floor_colors(tw) if tw else None
+    if F is not None and had and r.mixed(st, F) and not before.mixed(st, F): r = before; m["mixed"] = True      # it took a fall for new ground, so nothing new is kept
+    w = tracker.Follow([n["at"] for n in tw.get("nets", [])]); w.zero = m.get("off")
     for f in fs: w.step(f["t"], f["feat"], r, f.get("go"), f.get("idle")); pause()
     g, r.guide = r.guide, tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz"))
     print(json.dumps(dict(m, fails=[list(map(float, x)) for x in tracker.trust(w.fails(True), had)], known=[list(map(float, x)) for x in tracker.solid(w.known())])))

@@ -3,7 +3,7 @@
 Route position is measured in seconds of clean climbing, so "fell 14" means 14 seconds of climbing has to be redone.
 A tower can also have a guide: a full run by someone else. It's only used past the point your own runs have reached,
 and it slides into place as your own runs reach further."""
-import bisect, json, os
+import bisect, json, os, re
 from .vision import Feat, Mode, Probe, similarity      # first: it keeps the maths to one thread
 import cv2, numpy as np
 
@@ -15,6 +15,7 @@ PER_BIN = 3             # views remembered per half second of route
 PLAYED = 8, 3.0         # places and seconds of climbing it has to recognize before a fall can be a fail
 AFK = 10.0              # doing nothing for longer than this isn't playing
 LOST = 6.0              # on ground it knows, nothing looks strange for this long unless you fell
+PACE = 2.2, 8.0        # nobody gets up faster than this many seconds of climb per second, plus a bit
 OFF_MAX = 600           # views remembered of places you only get to by falling
 
 
@@ -81,6 +82,20 @@ def tint(jpg):
     h = cv2.cvtColor(cv2.resize(v, (64, 36), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(int); ok = (h[:, 1] > 90) & (h[:, 2] > 45)
     if ok.mean() < .15: return None                      # too grey or dark to tell
     x = np.bincount(h[ok, 0] // 6, h[ok, 1] * h[ok, 2] / 65025., minlength=30); return x / max(1e-6, np.linalg.norm(x))
+
+
+def lab(b): return cv2.cvtColor(np.asarray(b, np.uint8).reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32) * (.35 * 100 / 255, 1, 1)
+
+
+def floor_lab(hexes):
+    """The game's own colors of a tower's floors, ready for comparing. None if they aren't all known"""
+    return lab([[int(h[i:i + 2], 16) for i in (4, 2, 0)] for h in hexes]) if hexes and all(re.fullmatch("[0-9a-fA-F]{6}", h or "") for h in hexes) else None
+
+
+def shares(jpg, F):
+    """How much of a picture is in the color of each floor"""
+    v = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_REDUCED_COLOR_8) if jpg else None
+    return None if v is None else (((lab(v)[:, None] - F[None]) ** 2).sum(2) < 121).mean(0)
 
 
 class Views:
@@ -192,6 +207,37 @@ class Route:
                 m = np.mean(h, axis=0) if len(h) >= 3 else None; out.append(None if m is None else m / max(1e-6, np.linalg.norm(m)))
             self._tints = (key, out)
         return self._tints[1]
+
+    def mixed(self, starts, F):
+        """Parts that are saved on one floor but show the color of a lower one. That happens when a fall was taken for new ground.
+        starts: where each floor starts, F: floor_lab. -> [dict(a, b, floor, like)]"""
+        def differ(a, b):                                # really another color, not the same one in more or less light
+            a, b = a[1:] - 128, b[1:] - 128; x, y = np.hypot(*a), np.hypot(*b); return x > 12 and np.hypot(*(a - b)) > 12 and (y < .55 * x or float(a @ b) < .9 * x * y)
+        other = [[differ(a, b) for b in F] for a in F] if F is not None else []
+        n = min(len(starts), len(F)) if F is not None else 0; S = sorted((p, j) for p, j in zip(self.own.pos, self.own.jpgs) if j); out, L = [], []
+        if n < 2: return []
+        for p, j in S:
+            k = bisect.bisect_right(starts[:n], p) - 1; lo = [i for i in range(k) if other[i][k]]
+            if k < 1 or min(abs(p - x) for x in starts[:n]) < 2: continue
+            s = shares(j, F) if lo else None; i = max(lo, key=lambda i: s[i]) if s is not None else None
+            L.append((p, k, i if i is not None and s[i] > .12 and s[i] > 4 * max(s[k:k + 2]) else None))
+        a = 0
+        while a < len(L):                                # one odd view is nothing, most of several seconds is
+            if L[a][2] is None: a += 1; continue
+            b, hit, i = a, 1, a + 1
+            while i < len(L) and L[i][0] - L[b][0] < 4 and L[i][1] == L[a][1]:
+                if L[i][2] is not None: hit += 1; b = i
+                i += 1
+            if hit >= 5 and hit >= .4 * (b - a + 1): like = [x[2] for x in L[a:b + 1] if x[2] is not None]; out.append(dict(a=round(L[a][0], 1), b=round(L[b][0], 1), floor=L[a][1] + 1, like=max(set(like), key=like.count) + 1))
+            a = b + 1
+        return out
+
+    def onto(self, new):
+        """Where places on this route are on a newer one of the same tower -> function, None if they have too little in common"""
+        o = self.own; C = chain([(o.pos[i], new.own.pos[k]) for i in range(0, len(o), max(1, len(o) // 700)) for k, s in [new.own.find(o.feats[i], None, 12)] if k is not None and s >= SURE])
+        if len(C) < 12 or C[-1][0] - C[0][0] < 5: return None
+        A, B = np.array(C, float).T
+        return lambda p: float(max(0, B[0] - (A[0] - p)) if p <= A[0] else B[-1] + p - A[-1] if p >= A[-1] else np.interp(p, A, B))
 
     @property
     def length(self): return max(self.own.end, self.g2p(self.guide.end) if len(self.guide) else 0)
@@ -443,6 +489,7 @@ class Follow:
         # climbing past everything known: from where, views not counted yet, how far up, matches not believed yet, whether it put down new ground
         self.edge, self.hold, self.up, self.got, self.new = None, [], 0.0, [], False; self.active = 0.0; self.sure_to = 0.0
         # places beside the route: every unknown view, where falls led, matches with those, since when you're lost, when new ground ended in a fall
+        self.zero, self.reach, self.leap, self.odd = None, 0.0, [], []       # when the timer was at 0. With that known, places nobody could have climbed to yet aren't believed
         self.dark, self.off, self.hits, self.lost, self.back = [], Views(), [], None, []; self.woke = 0.0; self.done = set(); self.more = []
 
     def step(self, t, feat, route, go=None, idle=0, jpg=b""):
@@ -450,6 +497,7 @@ class Follow:
         if go is not False and not idle: self.active = t
         if idle != 2: self.woke = t
         self.now = t; self.sure_to = route.own.end; feat0, feat = feat, Probe(feat); q, s = route.locate(feat, self.near)
+        if q is not None and self.zero is not None and self.too_far(t, q): q, s, self.near = None, 0, None
         if s >= SURE: self.near = q
         if q is None:                                    # unknown to the route: seen it earlier in this run?
             n = bisect.bisect_left(self.mem_t, t - 4)
@@ -477,7 +525,7 @@ class Follow:
             self.dark.append((t, feat0)); k = self.known(1); top = route.own.end          # above it, also where this run has been before: that was seen once, so a lot of it won't be recognized
             if k and len(route.own) and k[-1][1] >= top - 3 and t - k[-1][0] < 3: self.edge = k[-1]; self.up = k[-1][1]; self.got = []; self.hold = []; self.beyond(t, feat0)
             if last and t - last[0] < 60: self.wait.append((t, feat0))
-            if not self.edge: self.lost_ground(t, go, route, jpg)
+            if not self.edge and not (self.leap and t - self.leap[-1][0] < 3): self.lost_ground(t, go, route, jpg)
             return q
         if s >= SURE and last:
             if self.wait:                                # climbed normally in between: place those views
@@ -486,6 +534,18 @@ class Follow:
                     for tt, f in self.wait: self.mem.put(last[1] + (tt - last[0]) * dq / dt, f); self.mem_t.append(tt)
                 self.wait = []
         self.K.append((t, q, s)); return q
+
+    def too_far(self, t, q):
+        """Is this further up than you could have climbed? Then the tower data has a wrong picture there, unless it stays that way (a skip)"""
+        k = self.known(1); a, p = k[-1] if k else (self.zero, 0.0); self.reach = max(self.reach, p)
+        if q <= self.reach + PACE[1] + PACE[0] * (t - a):
+            if len(self.leap) >= 6 and self.leap[-1][0] - self.leap[0][0] >= 2.5: self.odd.append([x for _, x in self.leap])
+            self.leap = []; return False
+        self.leap = [x for x in self.leap if t - x[0] < 40] + [(t, q)]
+        if q > PACE[1] + PACE[0] * (t - self.zero): return True
+        L = [x for x in self.leap if abs((x[1] - q) - (x[0] - t)) <= 1.8 + .5 * (t - x[0])]
+        if len(L) >= 25 and t - L[0][0] > 15: self.leap = []; self.reach = q; return False
+        return True
 
     def lost_ground(self, t, go, route, jpg):
         """Nothing looks familiar though you were on ground it knows: you fell to a ledge that isn't part of the climb. That's told straight away

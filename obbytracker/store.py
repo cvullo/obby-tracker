@@ -1,7 +1,7 @@
 """Saved data: towers, sessions, runs, fails, clips. One JSON file plus a route file per tower."""
 import bisect, copy, json, math, os, re, sys, threading, time, subprocess, datetime as dt, uuid, base64
 import numpy as np, cv2
-from . import tracker, vision
+from . import badges, tracker, vision
 
 REASONS = ["Turned too early", "Turned too late", "Wrong angle", "Jumped too early", "Jumped too late",
            "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Client object", "Flung", "Misc", "Can't explain it"]
@@ -80,6 +80,11 @@ class Scale:
 
 
 FLUKE = .4              # how much of an average floor you have to get past your PB for it to be a fluke, in length or in difficulty
+
+def floor_colors(t):
+    """The colors the game gives this tower's floors, if they're known"""
+    g = badges.TEA.get(badges.key(t["name"])) if t.get("game", "tea") == "tea" else None; return tracker.floor_lab(g.get("fc")) if g else None
+
 
 class Store:
     def __init__(self, root):
@@ -322,7 +327,60 @@ class Store:
     def ready(self, tid):
         """A tower counts once its route is known and its floors are marked (or you said it's fine the way it is)"""
         t = self.db["towers"][tid]; r = self.route(tid)
-        return len(r.own) + len(r.guide) > 0 and (bool(t.get("go")) or all(f["start"] is not None for f in t["floors"]))
+        return len(r.own) + len(r.guide) > 0 and not t.get("redo") and (bool(t.get("go")) or all(f["start"] is not None for f in t["floors"]))
+
+    def wrong(self, tid):
+        """Is something off with what it knows about this tower? -> [dict(a, b, floor, like)], like = the floor it looks like, None when it only showed up in a run"""
+        t, r = self.db["towers"][tid], self.route(tid); st = self.starts(tid); k = [len(r.own) // 50, *st]; have = t.get("checked")       # kept, so it isn't worked out again with every start
+        if not have or have[0] != k: have = t["checked"] = [k, r.mixed(st, floor_colors(t))]
+        out = list(have[1]); o = t.get("odd")
+        if o and not out: out = [dict(a=o["a"], b=o["b"], floor=max(1, bisect.bisect_right(st, o["a"] + .5)), like=None, secs=o["secs"])]
+        return out
+
+    def odd(self, tid, at, secs):
+        """A run matched places nobody could have been at yet"""
+        t = self.db["towers"][tid]; t["odd"] = dict(a=round(min(at), 1), b=round(max(at), 1), secs=round(secs)); self.save()
+
+    def redo(self, tid, on):
+        """Throw a tower's data away and learn it again. The old data stays until the new climb is learned, so everything you marked can move over"""
+        t = self.db["towers"][tid]
+        if on: t["redo"] = True
+        else: t.pop("redo", None)
+
+    def moved(self, tid, old, new):
+        """The tower was learned again: put floors, PB, runs and fails where they are on the new data. -> whether that worked"""
+        f = old.onto(new)
+        if not f: return False
+        t = self.db["towers"][tid]; to = lambda p: None if p is None else round(f(p), 1)
+        for x in t["floors"]:
+            if x["start"] is not None: x["start"] = 0.0 if x["n"] == 1 else to(x["start"])
+            x.pop("g", None)
+        for x in t["nets"]: x["at"] = [to(v) for v in x["at"]]; x["g"] = None
+        if t["pb"]: t["pb"]["pos"] = to(t["pb"]["pos"])
+        t["ok_drops"] = [[to(a), to(b)] for a, b in t["ok_drops"]]; self.undo.pop(tid, None)
+        for x in self.db["fails"].values():
+            if x["tower"] == tid:
+                for k in ("pos", "to", "later"):
+                    if x.get(k): x[k] = to(x[k])
+        P = [r for r in self.db.get("pruns", {}).values() if r["tower"] == tid]; R = [r for r in self.db["runs"].values() if r["tower"] == tid]
+        for r in R + P: r["best"] = to(r["best"]) if r["best"] else 0; r["line"] = [[a, to(b)] for a, b in r["line"]]
+        for r in P: r["from"] = to(r["from"]) if r["from"] else 0; r["falls"] = [[x[0], *map(to, x[1:3]), *x[3:]] for x in r["falls"]]
+        for k in {r["id"] for r in R} | {r["prac"] for r in P}:
+            p = os.path.join(self.root, "moves", k + ".json")
+            try:
+                with open(p) as h: L = json.load(h)
+                with open(p, "w") as h: json.dump([[a, round(f(b), 2)] for a, b in L], h)
+            except (OSError, ValueError): pass
+        return True
+
+    def impossible(self):
+        """Fails and heights nobody could have reached that early in a run came from wrong tower data. They stop counting"""
+        n = 0; most = lambda s: tracker.PACE[1] + tracker.PACE[0] * max(0, s)
+        for r in self.db["runs"].values():
+            keep = [x for x in r["line"] if x[1] <= most(x[0])]; F = [f for f in self.db["fails"].values() if f["run"] == r["id"]]; bad = [f for f in F if not f["hidden"] and f["pos"] > most(f["t"] - r["t0"])]
+            for f in bad: f["hidden"] = True; n += 1
+            if bad or len(keep) < len(r["line"]): r["line"] = keep; r["best"] = max([x[1] for x in keep] + [f["pos"] for f in F if not f["hidden"]], default=0)
+        return n
 
     def at_top(self, tid, pos):
         """Were you at the top? "yes" is only said when an earlier completion showed where the top is, otherwise "maybe" or "no" """
@@ -678,10 +736,23 @@ class Store:
         tid None = the tower on screen, or a new one set up with fresh = dict(name, difficulty, floors). -> dict about what was learned"""
         m = vision.read_name([f["strip"] for f in fs if f.get("strip") is not None][5:400]); g = self.game(fs)
         if tid is None: tid = self.by_name(m, g) if m is not None else None
-        r = self.route(tid).copy() if tid else tracker.Route(); had = r.own.end; back, secs = tracker.teach(r, fs, tick)
+        again = bool(tid and self.db["towers"][tid].get("redo")); r = self.route(tid).copy() if tid and not again else tracker.Route(); had = r.own.end; back, secs = tracker.teach(r, fs, tick)
         if len(r.own) < 20 or secs < 5: raise ValueError("There wasn't enough climbing in that to learn from." if not had else "That didn't line up with what's already known about this tower. It has to start on a part that's already known, best at the bottom.")
+        if had and not self.wrong(tid):
+            m2 = r.mixed(self.starts(tid), floor_colors(self.db["towers"][tid]))
+            if m2: raise ValueError(f"That doesn't fit: part of floor {m2[0]['floor']} in it looks like floor {m2[0]['like']}. Nothing was changed. Do it again without falling to a lower floor.")
         with self.lock:
-            new = tid is None
+            new = tid is None; moved = None
+            if again:
+                t = self.db["towers"][tid]; had_ = json.dumps(self.db)
+                try: moved = self.moved(tid, self.route(tid), r)
+                except Exception:                    # all of it moves or none of it
+                    self.db = json.loads(had_); raise
+                t.pop("redo"); t.pop("odd", None); t.pop("checked", None); self.impossible()
+                if not moved:
+                    for x in t["floors"]: x.pop("g", None); x["start"] = 0.0 if x["n"] == 1 else None
+                try: os.remove(os.path.join(self.root, "routes", tid + ".guide.npz"))
+                except OSError: pass
             if new:
                 f = fresh or {}; tid = self.new_tower(str(f.get("name") or "New tower")[:80], str(f.get("short") or "").strip()[:20], floors=min(100, max(1, int(f.get("floors") or 10))), game=g); d = f.get("difficulty")
                 self.db["towers"][tid]["difficulty"] = min(20., max(.1, float(d))) if d not in (None, "") else None
@@ -690,7 +761,7 @@ class Store:
                 if fresh.get("difficulty") not in (None, ""): tw["difficulty"] = min(20., max(.1, float(fresh["difficulty"])))
                 n = min(100, max(1, int(fresh.get("floors") or 10))); tw["floors"] = tw["floors"][:n] + [dict(n=i + 1, diff=None, start=None) for i in range(len(tw["floors"]), n)]
             if m is not None and not self.db["towers"][tid]["name_mark"]: self.set_mark(tid, m)
-            self.routes[tid] = r; self.save_route(tid); out = dict(tower=tid, name=self.db["towers"][tid]["name"], back=back, secs=round(secs), had=round(had), now=round(r.own.end), new=new); self.db["taught"] = dict(out, at=time.time()); self.save()
+            self.routes[tid] = r; self.save_route(tid); out = dict(tower=tid, name=self.db["towers"][tid]["name"], back=back, secs=round(secs), had=round(had), now=round(r.own.end), new=new, again=again, moved=moved); self.db["taught"] = dict(out, at=time.time()); self.save()
         return out
 
     def finish_run(self, rid, known):
@@ -722,7 +793,7 @@ class Store:
             new = self.route(t).copy(); had = new.own.end; tracker.learn(new, fs, r["end"] == "reset")
             with self.lock: self.routes[t] = new; self.save_route(t)
             progress((i + .6) / len(runs) * .9, "Looking for fails")
-            w = tracker.Follow(self.nets(t), self.starts(t))
+            w = tracker.Follow(self.nets(t), self.starts(t)); w.zero = r["off"]
             for f in fs: w.step(f["t"], f["feat"], new, f.get("go"), f["idle"], f.get("jpg") or b"")
             found = tracker.trust(w.fails(True), had)
             with self.lock:
