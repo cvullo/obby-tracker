@@ -7,6 +7,7 @@ build = old + 1 if os.path.exists("release/latest.json") else old
 s = re.sub(r'VERSION = "[^"]*"', f'VERSION = "{new}"', s); s = re.sub(r"BUILD = \d+", f"BUILD = {build}", s); open(p, "w").write(s)
 F = [f for f in subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True).stdout.split("\0") if f in TOP or f.startswith("obbytracker/")]
 assert all(t in F for t in TOP), "something is missing"
+new_ = subprocess.run(["git", "ls-files", "-o", "--exclude-standard", "obbytracker"], capture_output=True, text=True).stdout.split(); assert not new_, f"git add these first, or they'd be left out: {new_}"
 os.makedirs("release", exist_ok=True); name = f"Obby-Tracker-b{build}.zip"
 for x in sorted(glob.glob("release/Obby-Tracker-b*.zip"), key=lambda x: int(re.search(r"b(\d+)\.zip", x)[1]))[:-1]: os.remove(x)      # the one before stays, for copies that looked a minute ago
 with zipfile.ZipFile("release/" + name, "w", zipfile.ZIP_DEFLATED) as z:
