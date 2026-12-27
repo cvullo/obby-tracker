@@ -9,6 +9,7 @@ DEFAULTS = dict(folder=os.path.join(os.path.expanduser("~"), "Videos"), clip_min
                 clip_res=1080, clip_fps=30, clip_q="medium", snd_pc="default", snd_mic="off", vol_pc=100, vol_mic=100, guess=True, keys="auto",
                 live=True, roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
 FORMAT = 2
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "towers.json"), encoding="utf8") as _f: TOWERS = json.load(_f)["towers"]
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
@@ -82,7 +83,7 @@ FLUKE = .4              # how much of an average floor you have to get past your
 
 class Store:
     def __init__(self, root):
-        self.root = root; self.lock = threading.RLock()
+        self.root = root; self.lock = threading.RLock(); self.rivals = {}
         for d in ("clips", "routes"):
             os.makedirs(os.path.join(root, d), exist_ok=True)
         self.path = os.path.join(root, "data.json")
@@ -247,6 +248,24 @@ class Store:
     @staticmethod
     def game(fs):
         g = [f["game"] for f in fs if f.get("game")]; return "ctt" if g.count("ctt") * 2 > len(g) else "tea"
+
+    def short(self, tid):
+        """What the game writes under the timer in that tower"""
+        t = self.db["towers"][tid]; g = t.get("game", "tea")
+        return next((x["short"] for x in TOWERS if x["name"].lower() == t["name"].lower() and x.get("game", "tea") == g), "") or str(t.get("short") or "").strip()
+
+    def by_letters(self, strips, feats, game=None):
+        """The tower whose short name can be read under the timer. -> tower id or None"""
+        if game == "ctt" or not strips: return None      # those letters aren't known
+        A = [x for x in TOWERS if x.get("game", "tea") == "tea"]; best, bt = 0, None
+        for t in self.of(game):
+            s = self.short(t)
+            if not s.isascii() or len(s) < 2: continue
+            if s not in self.rivals: self.rivals[s] = vision.alike(s, {x["short"] for x in A})
+            v = [vision.reads(x, s) for x in strips]; mid = sorted(v)[len(v) // 2]
+            if mid > max(best, .66) and all(sum(vision.reads(x, r) >= a - .003 for x, a in zip(strips, v)) == 0 for r in self.rivals[s]): best, bt = mid, t      # no other name fits as well
+        if bt and sum(x["short"] == self.short(bt) for x in A) > 1 and self.by_view(feats, [bt], .1) != bt: return None      # two towers are called that, so it has to look like this one too
+        return bt
 
     def by_name(self, m, game=None):
         best, bt = 0, None
@@ -664,10 +683,10 @@ class Store:
         with self.lock:
             new = tid is None
             if new:
-                f = fresh or {}; tid = self.new_tower(str(f.get("name") or "New tower")[:80], floors=min(100, max(1, int(f.get("floors") or 10))), game=g); d = f.get("difficulty")
+                f = fresh or {}; tid = self.new_tower(str(f.get("name") or "New tower")[:80], str(f.get("short") or "").strip()[:20], floors=min(100, max(1, int(f.get("floors") or 10))), game=g); d = f.get("difficulty")
                 self.db["towers"][tid]["difficulty"] = min(20., max(.1, float(d))) if d not in (None, "") else None
             elif fresh and fresh.get("name") and self.db["towers"][tid]["name"] == "New tower":       # it had already found this tower by itself
-                tw = self.db["towers"][tid]; tw["name"] = str(fresh["name"])[:80]
+                tw = self.db["towers"][tid]; tw["name"] = str(fresh["name"])[:80]; tw["short"] = str(fresh.get("short") or tw["short"]).strip()[:20]
                 if fresh.get("difficulty") not in (None, ""): tw["difficulty"] = min(20., max(.1, float(fresh["difficulty"])))
                 n = min(100, max(1, int(fresh.get("floors") or 10))); tw["floors"] = tw["floors"][:n] + [dict(n=i + 1, diff=None, start=None) for i in range(len(tw["floors"]), n)]
             if m is not None and not self.db["towers"][tid]["name_mark"]: self.set_mark(tid, m)

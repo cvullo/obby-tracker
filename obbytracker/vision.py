@@ -1,6 +1,6 @@
 """Reads a recording: run timer + a visual fingerprint of what you're looking at, 5x a second.
 Only ever looks at pixels in a video file. Never touches Roblox."""
-import os
+import json, os
 for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_k, "1")       # one quiet thread: this runs next to a game
 import base64, zlib
@@ -363,6 +363,47 @@ def read_name(strips):
 
 
 NAME_MATCH = .86
+
+# The Eternal Abyss writes it in letters that are known, so a short name can be looked for directly, also when nothing behind it moves
+_letters = {}
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "name-tower.json")) as _f: _closer = {k[0] + c: int(k[2:]) for k, v in json.load(_f).items() for c in v}      # letters that go closer together, in thousandths
+
+
+def _spell(short):
+    """-> (where it's written on the strip, 0 to 1, and the box around it)"""
+    if short not in _letters:
+        from PIL import Image, ImageDraw, ImageFont
+        F = ImageFont.truetype(os.path.join(os.path.dirname(__file__), "name-tower.ttf"), 163, layout_engine=ImageFont.Layout.BASIC); i = Image.new("L", (1920, 184), 0); x = [0.0]
+        for a, b in zip(short, short[1:] + " "): x.append(x[-1] + F.getlength(a) + _closer.get(a + b, 0) * .163)
+        for a, z in zip(short, x): ImageDraw.Draw(i).text((960 - x[-1] / 2 + z, 120), a, font=F, fill=255, anchor="ls")
+        a = cv2.resize(np.array(i), (240, 23), interpolation=cv2.INTER_AREA).astype(np.float32) / 255; x = np.flatnonzero(a.max(0) > .3)
+        _letters[short] = (a, slice(max(0, x[0] - 5), min(240, x[-1] + 6))) if len(x) > 8 and x[0] > 2 and x[-1] < 237 else None
+    return _letters[short]
+
+
+def reads(strip, short):
+    """How well that fits what's written there, 0 to 1"""
+    m = _spell(short)
+    if m is None or (m[0] > .85).sum() < 6: return 0.0
+    a, box = m; q = a[1:21, box]; best = 0.0; core = a > .85; q = q - q.mean(); q = q / np.linalg.norm(q)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            t = np.roll(strip[..., :3], (-dy, -dx), (0, 1)).astype(np.float32); p = np.exp(-np.abs(t[1:21, box] - np.median(t[core], 0)).max(-1) / 40)      # how much each spot has the color of the letters
+            p = p - p.mean(); best = max(best, float((p * q).sum() / (np.linalg.norm(p) + 1e-3)))
+    return best
+
+
+def alike(short, names):
+    """The names that could be taken for this one"""
+    m = _spell(short); out = []
+    if m is None: return out
+    n = lambda x: (x - x.mean()) / (x.std() + 1e-6)
+    for r in names:
+        o = _spell(r) if r != short else None
+        if o is not None and abs((o[1].stop - o[1].start) - (m[1].stop - m[1].start)) < 22:
+            w = slice(min(m[1].start, o[1].start), max(m[1].stop, o[1].stop))
+            if float((n(m[0][:, w]) * n(o[0][:, w])).mean()) > .45: out.append(r)
+    return out
 
 
 def thumb_jpg(v):

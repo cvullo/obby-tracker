@@ -1,7 +1,7 @@
 {
- "version": "0.35",
- "build": 28,
- "file": "Obby-Tracker-b28.zip",
- "sha256": "8f92365583999af45c0a5468cd55adfecc6093b4941bf8a0c3416e8883ce5285",
- "notes": "- Community Top Towers works too, with its own list of 85 towers\n- Works at any screen resolution and Windows display scale\n- Guesses work without the game's key display: it reads the climbing keys from your keyboard while you're in Roblox. You can turn that off in Settings, under Fails\n- Guesses start out knowing fails that were already explained\n- Nothing is counted while you're spectating someone\n- Profile page with your badges, hardest towers and playtime\n- Client object is a fail reason now\n- Settings are in tabs, with a search\n- Tower data can adjust each floor's punishment from your own fails"
+ "version": "0.36",
+ "build": 29,
+ "file": "Obby-Tracker-b29.zip",
+ "sha256": "2fc25d541e8a784e3f086b28b7ef0751365ffd02799ea202da79f1f2d53aa10f",
+ "notes": "- Fixes tracking on PCs where the graphics card couldn't record clips the usual way. Tracking never stops because of clips now\n- Reads the tower's name under the timer directly, so it knows the tower within a few seconds\n- A fall only counts after it has seen you climb for a few seconds\n- All jumps are recognized again in The Eternal Abyss and never count as runs\n- Closing the program during an all jump no longer loses it\n- The box at the top left has a Done button while you're all jumping, and it says when it isn't learning\n- Adding a tower asks for its short name, like ToTW"
 }

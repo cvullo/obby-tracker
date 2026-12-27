@@ -48,10 +48,11 @@ class Feed:
         self.h = h; self.w = max(640 if h > 360 else 320, round(win["w"] * h / win["h"] / 2) * 2); self.size = (win["id"], win["w"], win["h"])
         pre, src, gpu = finder.source(win, self.w, h, fps)
         down = "hwdownload,format=bgra" if gpu else "format=bgra"
-        graph = f"{src},split=2[a][b];[a]fps={FPS},{down}[v];[b]fps={fps}" + ("" if gpu else ",format=yuv420p") + "[c]" if encoder else f"{src},fps={FPS},{down}[v]"
+        codec = (encoder or "").rstrip("+"); take = "" if gpu and codec == encoder else ",hwdownload,format=bgra,format=nv12" if gpu else ",format=yuv420p"      # +: the encoder can't use the pictures where they are, so they're handed to it
+        graph = f"{src},split=2[a][b];[a]fps={FPS},{down}[v];[b]fps={fps}" + take + "[c]" if encoder else f"{src},fps={FPS},{down}[v]"
         cmd = [ffmpeg(), "-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"] + pre[:-1] + ["-filter_complex", graph, "-map", "[v]", "-f", "rawvideo", "-"]
         if encoder:
-            cmd += ["-map", "[c]", "-c:v", encoder] + dict(h264_nvenc=["-preset", "p1", "-tune", "ull"], libx264=["-preset", "ultrafast", "-pix_fmt", "yuv420p"]).get(encoder, []) + \
+            cmd += ["-map", "[c]", "-c:v", codec] + dict(h264_nvenc=["-preset", "p1", "-tune", "ull"], libx264=["-preset", "ultrafast", "-pix_fmt", "yuv420p"]).get(codec, []) + \
                    ["-b:v", f"{rate}M", "-maxrate", f"{rate * 1.4:.1f}M", "-bufsize", f"{rate * 1.4:.1f}M", "-g", str(fps), "-bf", "0", "-f", "segment", "-segment_time", str(SEG), "-segment_wrap", str(keep), "-segment_format", "mpegts",
                     "-segment_list", os.path.join(self.dir, "list.csv"), "-segment_list_type", "csv", "-segment_list_size", str(keep), "-segment_list_flags", "live", os.path.join(self.dir, "p%04d.ts")]
         self.err = open(os.path.join(self.dir, "err.txt"), "wb")
@@ -135,7 +136,7 @@ class Live:
         except OSError: pass
 
     def clear(self):
-        self.run = None; self.lobby = 0; self.tid = None; self.fs = []; self.fo = None; self.last = None; self.fed = 0; self.pos = None; self.timer = None; self.unknown = None; self.rest = None; self.sight = 0
+        self.run = None; self.lobby = 0; self.tid = None; self.fs = []; self.fo = None; self.last = None; self.fed = 0; self.pos = None; self.timer = None; self.unknown = None; self.rest = None; self.sight = 0; self.read = None
 
     def begin(self):
         if self.finder is None:
@@ -197,14 +198,25 @@ class Live:
     def busy(self): return bool(self.clips) or bool(self.prac and self.focused and self.mode.on and self.prac.get('runs')) or bool(self.lesson) or (self.tid is not None and self.focused)   # tabbed out is fine: the run is carried on after a restart
 
     def pick_encoder(self):
+        """What can make the clips here, best first. Tried for real once Roblox is open, see recorder()"""
         if not WIN: return "libx264"
-        for e in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"):
-            if subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30:d=0.2", "-c:v", e, "-f", "null", "-"], capture_output=True, creationflags=LOW).returncode == 0: return e
+        L = [e for e in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf") if subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30:d=0.2", "-c:v", e, "-f", "null", "-"], capture_output=True, creationflags=LOW).returncode == 0]
+        self.ways = L[1:] + [e + "+" for e in L]; return L[0] if L else ""
+
+    def recorder(self):
+        """The capture stopped. With two graphics cards, or some drivers, the encoder can't take the pictures straight from the capture: go on to the next way of making clips, or none.
+        Tracking never waits for that"""
+        f = self.feed; w = f.why()
+        if not self.encoder or time.time() - f.made > 60 or not any(x in w.lower() for x in ("encod", "h264_", "amf", "nvenc", "qsv", "mfx", "device context", "no such device", "vost#")): return False
+        self.next_way(w); return True
+
+    def next_way(self, why):
+        was = self.encoder; self.encoder = self.ways.pop(0) if self.ways else ""; self.bad = dict(moves=0, small=0); self.say("clips by", was, "doesn't work here, now", self.encoder or "nothing", why[:300])
 
     # -- watching
     def main(self):
         S = self.S
-        if self.encoder is None: self.encoder = self.pick_encoder() or ""; self.say("clips by", self.encoder or "nothing (no hardware encoder)", "cores", os.cpu_count())
+        if self.encoder is None: self.ways = []; self.encoder = self.pick_encoder() or ""; self.say("clips by", self.encoder or "nothing (no hardware encoder)", "cores", os.cpu_count())
         check, fails, was = 0, 0, None
         try:
             while not self.stop:
@@ -221,7 +233,8 @@ class Live:
                         self.shut()
                         self.status = "closed" if S.settings["live"] else "off"
                     elif self.feed and (self.feed.dead or (not self.win["minimized"] and self.win["w"] > 300 and (self.feed.size != (self.win["id"], self.win["w"], self.win["h"]) or not self.clips and self.cfg != cfg))):
-                        if self.feed.dead: fails += 1; self.say("capture stopped", self.feed.why()); self.error = f"Screen capture stopped: {self.feed.why()[-160:]}" if fails > 3 else None
+                        if self.feed.dead and self.recorder(): fails = 0
+                        elif self.feed.dead: fails += 1; self.say("capture stopped", self.feed.why()); self.error = f"Screen capture stopped: {self.feed.why()[-160:]}" if fails > 3 else None
                         self.shut(); check = now + min(30, fails * 2)
                     if self.win and not self.feed and not self.win["minimized"] and self.win["w"] > 300 and check <= now + 1:
                         self.cfg = cfg; low = cfg[0] < 1080 and self.encoder       # smaller clips come from a second, smaller look at the window
@@ -257,7 +270,8 @@ class Live:
         """Keeps a second look at the window going. If it can't work here it's left off, and everything else carries on."""
         f = getattr(self, name); now = time.time()
         if f and (f.dead or not want):
-            if f.dead:
+            if f.dead and name == "moves" and self.cfg[0] < 1080 and self.ways and now - f.made < 10 and not f.n: self.next_way(f.why()); self.wait = dict(moves=now, small=now)
+            elif f.dead:
                 self.bad[name] += 1 if now - f.made < 60 else 0; self.wait[name] = now + 3 * self.bad[name]; self.say(name, "capture stopped", f.why())
             if name == "moves": self.keep_moves()
             f.close(); setattr(self, name, None); f = None
@@ -308,8 +322,8 @@ class Live:
         if not self.run: self.status = "waiting"; self.timer = None; return
         if v == "lobby": return                          # that's the lobby (or the flash before a new try), not the tower
         f["idle"] = self.rest.step(t, f["feat"], f.get("go"), self.away); self.fs.append(f); len(self.fs) % 5 or self.tally()
-        if self.tid is None and len(self.fs) > 300: del self.fs[:100]       # standing around before the name could be read
-        if self.tid is None and len(self.fs) >= 20 and len(self.fs) % 10 == 0: self.name()
+        if self.tid is None and len(self.fs) > 1500: del self.fs[:100]      # five minutes at most, for when the name can't be read for a while
+        if self.tid is None and len(self.fs) >= 10 and len(self.fs) % 5 == 0: self.name()
         if self.tid: self.follow()
 
     def practicing(self, t, f, tid=None):
@@ -432,7 +446,9 @@ class Live:
         """Only the name on screen says which tower this is. Towers can look alike, so the views alone are never enough"""
         S = self.S; t = None; g = S.game(self.fs[-60:]); w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
         with S.lock:
-            if moved > 22: t = S.by_name(w, g)                  # a tower we know: a few seconds is enough
+            t = S.by_letters([x["strip"] for x in self.fs[-10::3]], [x["feat"] for x in self.fs[-60:]], g); was, self.read = self.read, t
+            if t != was: t = None                               # it has to read the same name twice
+            if t is None and moved > 22: t = S.by_name(w, g)    # a tower we know: a few seconds is enough
             m = vision.read_name([x["strip"] for x in self.fs[-100:]]) if t is None and moved > 22 and len(self.fs) >= 60 and len(self.fs) % 30 == 0 else None
             if t is None and m is not None: t = S.by_name(m, g)
             if t is None and m is not None:

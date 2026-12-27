@@ -41,7 +41,7 @@ def teach(b, frames=None, src=None, name="", kept=True):
     with S.lock:
         if job["busy"]: raise ValueError("Already working on something. Wait for it to finish.")
         job.update(busy=True, name=name or "your all jump", progress=0, msg="Starting", error=None)
-    threading.Thread(target=learn, args=(frames, src, name, tid, None if tid else dict(name=b.get("name"), difficulty=b.get("difficulty"), floors=b.get("floors")), kept), daemon=True).start()
+    threading.Thread(target=learn, args=(frames, src, name, tid, None if tid else dict(name=b.get("name"), short=b.get("short"), difficulty=b.get("difficulty"), floors=b.get("floors")), kept), daemon=True).start()
 
 
 def analyze(src, name, tid, kept):
@@ -321,7 +321,8 @@ def post(path, b):
         if do == "start":
             if b.get("tower") and b["tower"] not in db["towers"]: raise ValueError("Unknown tower.")
             if not b.get("tower") and not str(b.get("name") or "").strip(): raise ValueError("Give the new tower a name first.")
-            return L.lesson_start(b.get("tower") or None, {k: b.get(k) for k in ("name", "difficulty", "floors")})
+            if not b.get("tower") and not str(b.get("short") or "").strip(): raise ValueError("Fill in the short name too. It's what the game shows under the timer, like ToTW.")
+            return L.lesson_start(b.get("tower") or None, {k: b.get(k) for k in ("name", "short", "difficulty", "floors")})
         if do == "cancel": return L.lesson_cancel()
         if do == "done":
             if job["busy"]: raise ValueError("Still working on something else. Try again in a moment.")
@@ -544,7 +545,7 @@ class H(BaseHTTPRequestHandler):
                     x = self.rfile.read(min(1 << 20, n))
                     if not x: raise ValueError("The upload stopped early.")
                     f.write(x); n -= len(x)
-            if q.get("teach"): teach({k: q.get(k, [""])[0] for k in ("tower", "name", "difficulty", "floors") if k != "name"} | dict(name=q.get("tname", [""])[0]), None, tmp, name, False)
+            if q.get("teach"): teach({k: q.get(k, [""])[0] for k in ("tower", "short", "difficulty", "floors")} | dict(name=q.get("tname", [""])[0]), None, tmp, name, False)
             else: start(tmp, name, q.get("tower", [""])[0] or None, False)
             self.send(200, {})
         except ValueError as e:
