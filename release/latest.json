@@ -1,7 +1,7 @@
 {
- "version": "0.25",
- "build": 25,
- "file": "Obby-Tracker-b25.zip",
- "sha256": "06f6e604a27a1d5f62a5de2cba2516f9b3525b59bb48d142dd6f76c819f66acf",
- "notes": "- First version for everyone\n- Tracks fails and completions in The Eternal Abyss towers live\n- Clips of important fails, and of fails you react to\n- Guesses why you fell and compares it with times you made the jump\n- Flukes, stats, sessions and playtime with and without AFK"
+ "version": "0.3",
+ "build": 26,
+ "file": "Obby-Tracker-b26.zip",
+ "sha256": "d867f20f6abf8692dbc6b15ae85fd3bd3c921f0fc2975cab04eb9c31a44f052f",
+ "notes": "- Practice runs: like startpos runs, from anywhere in the tower, with their own graph and stats\n- Noclip, checkpoint restarts and the win pad are recognized in practice, each with its own color\n- Different ways of doing the same jump are told apart, so you can see which one works better\n- Practice teaches it new ways of doing jumps\n- Practice and all jump count as playtime, with AFK tracked\n- The overlay shows your run and its fails, and says when a tower isn't tracked\n- New How it works page that explains everything\n- Not a fail now counts in practice too\n- Shows up as Obby Tracker in Task Manager"
 }
