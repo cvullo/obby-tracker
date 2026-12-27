@@ -167,7 +167,7 @@ def state():
         for tid, t in S.db["towers"].items():
             r = S.route(tid); sc = S.scale(tid); pb, hand, best = S.pb(tid); u = S.undo.get(tid)
             fl = [{**f, "auto": None if sc.auto[f["n"]] is None else round(sc.auto[f["n"]], 1), "worth": round(sc.value[f["n"]], 1),
-                   "measured": sc.measured.get(f["n"])} for f in t["floors"]]
+                   "measured": sc.measured.get(f["n"]), "fails_n": sc.counts.get(f["n"], 0), "pun_now": sc.pun[f["n"]]} for f in t["floors"]]
             tw[tid] = {**t, "floors": fl, "length": round(r.length, 1), "own": round(r.own.end, 1), "guide": len(r.guide) > 0, "views": len(r.own) + len(r.guide),
                        "name_mark": bool(t["name_mark"]), "ready": S.ready(tid), "pb": dict(pos=round(pb, 1), hand=hand, best=round(best, 1)), "undo": u[-1][0] if u else None,
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
@@ -398,6 +398,7 @@ def post(path, b):
         elif path == "/api/tower":
             t = db["towers"][b["id"]]
             if "go" in b: t["go"] = bool(b["go"])
+            if "pun_auto" in b: S.remember(t["id"], "punishment from fails"); t["pun_auto"] = bool(b["pun_auto"])
             for k in ("name", "short"):
                 if k in b: t[k] = str(b[k])[:80]
             if "difficulty" in b:

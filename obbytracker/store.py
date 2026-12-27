@@ -44,7 +44,8 @@ class Scale:
     """What every stretch of a tower is worth: harder, longer and more punishing floors count for more.
     Everything is in difficulty points."""
 
-    def __init__(self, tower, end, measured):
+    def __init__(self, tower, end, measured, counts={}):
+        """measured: what your fails on a floor cost on average, 0 to 99. counts: how many fails that is"""
         fl = sorted(tower["floors"], key=lambda f: f["n"])
         placed = [f for f in fl if f["start"] is not None]
         self.starts = [f["start"] for f in placed]; self.ns = [f["n"] for f in placed]
@@ -55,11 +56,14 @@ class Scale:
         length = {f["n"]: f.get("len") or auto.get(f["n"]) or typical for f in fl}
         mean = sum(length.values()) / len(length)
         td = tower.get("difficulty")
-        self.value = {}
+        self.value = {}; self.pun = {}
         for f in fl:
             d = f["diff"] if f["diff"] is not None else td
             hard = points(d) if d is not None else 10.0
-            pun = f.get("pun") if f.get("pun") is not None else measured.get(f["n"], 50)
+            own, m, k = f.get("pun"), measured.get(f["n"]), counts.get(f["n"], 0)
+            if tower.get("pun_auto") and m is not None and (own is not None or k < 3): pun = ((50 if own is None else own) * 3 + m * k) / (3 + k)      # from your number towards your fails, further with every fail
+            else: pun = own if own is not None else m if m is not None and k >= 3 else 50
+            self.pun[f["n"]] = round(pun)
             self.value[f["n"]] = hard * (length[f["n"]] / mean) ** .5 * (.6 + .8 * pun / 99)
         self.total = sum(self.value.values()) or 1; self.mean = self.total / len(fl)
         self.rate = [self.value[n] / max(1, auto[n]) for n in self.ns]
@@ -291,7 +295,7 @@ class Store:
         typical = (end - st[0]) / len(st)
         # measured punishment: losing about one whole floor is around 63
         measured = {n: round(99 * (1 - math.exp(-sum(x) / len(x) / typical))) for n, x in got.items()}
-        sc = Scale(tw, end, {n: m for n, m in measured.items() if len(got[n]) >= 3}); sc.measured = measured; return sc
+        sc = Scale(tw, end, measured, {n: len(x) for n, x in got.items()}); sc.measured = measured; sc.counts = {n: len(x) for n, x in got.items()}; return sc
 
     def live_fails(self, tid): return [f for f in self.db["fails"].values() if f["tower"] == tid and not f["hidden"]]
 
@@ -461,7 +465,7 @@ class Store:
     # -- changes to a tower that can be taken back
     def remember(self, tid, what):
         t = self.db["towers"][tid]; u = self.undo.setdefault(tid, [])
-        u.append((what, copy.deepcopy({k: t.get(k) for k in ("floors", "nets", "pb", "difficulty")}))); del u[:-30]
+        u.append((what, copy.deepcopy({k: t.get(k) for k in ("floors", "nets", "pb", "difficulty", "pun_auto")}))); del u[:-30]
 
     def undo_last(self, tid):
         u = self.undo.get(tid)
