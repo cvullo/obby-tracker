@@ -478,8 +478,9 @@ class Live:
             x["strip"] = None
         for x in self.fo.new_fails(): self.fail(x)
         while self.fo.odd:
-            at, sure, early = self.fo.odd.pop(); self.say("too far up", round(min(at)), "to", round(max(at)), "at", round(self.fo.now - self.fo.zero), "s", "wrong color" if sure else "")
-            if sure or early: self.S.odd(self.tid, at, self.fo.now - self.fo.zero, sure, self.run["id"])
+            at, sure = self.fo.odd.pop(); self.say("too far up", round(min(at)), "to", round(max(at)), "at", round(self.fo.now - self.fo.zero), "s", "wrong color" if sure else "")
+            if at: self.S.odd(self.tid, at, self.fo.now - self.fo.zero, sure, self.run["id"])
+        while self.fo.guessed: a, b = self.fo.guessed.pop(); self.S.maybe_skip(self.tid, a, b); self.say("maybe a skip", round(a, 1), "to", round(b, 1))
         while self.fo.skipped: a, b, sure = self.fo.skipped.pop(); self.S.skip(self.tid, a, b, sure); self.say("skip", round(a, 1), "to", round(b, 1), "sure" if sure else "")
         while self.fo.more:                              # a fall that turned out to go further down
             a, b = self.fo.more.pop(); f = self.found(a)
@@ -783,6 +784,7 @@ def learn_job(root, path, rest):
     had = r.own.end; before = r.copy(); tracker.learn(r, fs, m["end"] == "reset", pause)
     st, F = sorted(f["start"] for f in tw.get("floors", []) if f["start"] is not None), floor_colors(tw) if tw else None
     if F is not None and had and r.mixed(st, F) and not before.mixed(st, F): r = before; m["mixed"] = True      # it took a fall for new ground, so nothing new is kept
+    if had and r is not before and m["end"] != "win" and not len(r.guide): r.second_look(before)
     w = tracker.Follow([n["at"] for n in tw.get("nets", [])]); w.starts = st; w.zero, w.F, w.skips = m.get("off"), F, [(x["a"], x["b"]) for x in tw.get("skips", [])]
     for f in fs: w.step(f["t"], f["feat"], r, f.get("go"), f.get("idle"), f.get("jpg") or b""); pause()
     g, r.guide = r.guide, tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz"))

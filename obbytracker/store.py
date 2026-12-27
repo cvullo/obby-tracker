@@ -85,7 +85,9 @@ def floor_colors(t):
     """The colors the game gives this tower's floors, if they're known"""
     n = sorted(f["n"] for f in t["floors"] if f["start"] is not None)
     if n != list(range(1, len(n) + 1)): return None      # with a gap in the marks they don't line up
-    g = badges.TEA.get(badges.key(t["name"])) if t.get("game", "tea") == "tea" else None; return tracker.floor_lab(g.get("fc")) if g else None
+    k = badges.key(t["name"]); g = (badges.TEA.get(k + "ctt") if t.get("game") == "ctt" else None) or badges.TEA.get(k)
+    if g and (g["area"] == 5) != (t.get("game") == "ctt"): g = None       # the other game's version can look different
+    return tracker.floor_lab(g.get("fc")) if g else None
 
 
 class Store:
@@ -341,15 +343,22 @@ class Store:
 
     def odd(self, tid, at, secs, sure, run):
         """A run matched places nobody could have been at yet. sure: the floor there had the color of a lower one. Otherwise it could be a skip, so it takes three runs"""
-        t = self.db["towers"][tid]; o = t.get("odd") or {}; runs = list(dict.fromkeys(o.get("runs", []) + [run]))[-9:]
+        t = self.db["towers"][tid]; t["skips"] = [x for x in t.get("skips", []) if x["sure"] or not min(at) - 6 < x["b"] < max(at) + 6]; t["maybe"] = [x for x in t.get("maybe", []) if not min(at) - 6 < x[1] < max(at) + 6]; o = t.get("odd") or {}; runs = list(dict.fromkeys(o.get("runs", []) + [run]))[-9:]
         t["odd"] = dict(a=round(min(at), 1), b=round(max(at), 1), secs=round(secs), sure=sure or bool(o.get("sure")), runs=runs, n=len(runs)); self.save()
 
     def skip(self, tid, a, b, sure):
         """You skipped from a to b. Next time that's believed right away"""
+        self.db["towers"][tid]["maybe"] = [x for x in self.db["towers"][tid].get("maybe", []) if abs(x[0] - a) >= 5 or abs(x[1] - b) >= 6]
         L = self.db["towers"][tid].setdefault("skips", []); x = next((x for x in L if abs(x["a"] - a) < 5 and abs(x["b"] - b) < 6), None)
         if x: x["n"] += 1; x["sure"] = x["sure"] or sure
         else: L.append(dict(a=round(a, 1), b=round(b, 1), n=1, sure=sure))
         self.save()
+
+    def maybe_skip(self, tid, a, b):
+        """Could be a skip or wrong tower data. The second time it's a skip: with wrong data you'd have ended up back on pace by then, and odd() forgets it"""
+        M = self.db["towers"][tid].setdefault("maybe", [])
+        if any(abs(x[0] - a) < 5 and abs(x[1] - b) < 6 for x in M): return self.skip(tid, a, b, False)
+        M.append([round(a, 1), round(b, 1)]); self.save()
 
     def follow(self, tid, zero):
         """Ready to follow a run in this tower. zero: when its timer was at 0"""
@@ -371,7 +380,7 @@ class Store:
             x.pop("g", None)
         for x in t["nets"]: x["at"] = [to(v) for v in x["at"]]; x["g"] = None
         if t["pb"]: t["pb"]["pos"] = to(t["pb"]["pos"])
-        t["skips"] = [dict(x, a=to(x["a"]), b=to(x["b"])) for x in t.get("skips", []) if x["sure"]]
+        t.pop("maybe", None); t["skips"] = [dict(x, a=to(x["a"]), b=to(x["b"])) for x in t.get("skips", []) if x["sure"]]
         t["ok_drops"] = [[to(a), to(b)] for a, b in t["ok_drops"]]; self.undo.pop(tid, None)
         for x in self.db["fails"].values():
             if x["tower"] == tid:
@@ -758,7 +767,7 @@ class Store:
             m2 = r.mixed(self.starts(tid), floor_colors(self.db["towers"][tid]))
             if m2: raise ValueError(f"That doesn't fit: part of floor {m2[0]['floor']} in it looks like floor {m2[0]['like']}. Nothing was changed. Do it again without falling to a lower floor.")
         with self.lock:
-            new = tid is None; moved = None
+            new = tid is None; moved = None; r.trial = [] if r.own.end > had + 1 else r.trial
             if again:
                 t = self.db["towers"][tid]; had_ = json.dumps(self.db)
                 try: moved = self.moved(tid, self.route(tid), r)

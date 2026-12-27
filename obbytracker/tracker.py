@@ -199,6 +199,7 @@ def chain(pairs):
 class Route:
     def __init__(self):
         self.own, self.guide, self.links = Views(), Views(), []   # links: (guide time, own position)
+        self.trial = []                                  # new ground from the last few runs. It only counts once another run climbs the same way
         self.off = Views()                               # places beside the route you fell to, by seconds since the fall
         self._map = None; self._tints = None
 
@@ -234,6 +235,24 @@ class Route:
             if hit >= 5 and hit >= .4 * (b - a + 1): like = [x[2] for x in L[a:b + 1] if x[2] is not None]; out.append(dict(a=round(L[a][0], 1), b=round(L[b][0], 1), floor=L[a][1] + 1, like=max(set(like), key=like.count) + 1))
             a = b + 1
         return out
+
+    def second_look(self, before):
+        """self: what one more run made of the route `before`. New ground at the top only stays when an earlier run climbed the same way, because one
+        fall to a spot nobody has seen looks just like new ground. -> how far up new ground was believed"""
+        end = before.own.end; o = self.own; new = Views(); own = Views()
+        for p, f, j in zip(o.pos, o.feats, o.jpgs): (new if p > end + .05 else own).put(p, f, j)
+        if not len(new): return end
+        top = end
+        for v in before.trial:
+            C = [(p, v.pos[i]) for p, f in zip(new.pos, new.feats) for i, s in [v.find(f, None, 8)] if i is not None and s >= SURE]
+            C = [c for c in chain(C) if abs(c[0] - c[1]) <= 2 + .3 * (c[0] - end)]; n = 0
+            for k, (p, _) in enumerate(C):               # it has to carry on from the end without a big hole
+                if p - (C[k - 1][0] if k else end) > 8: break
+                n = k + 1
+            if n >= 6 and C[n - 1][0] - C[0][0] >= 1.5: top = max(top, C[n - 1][0])
+        rest = Views()
+        for p, f, j in zip(new.pos, new.feats, new.jpgs): (own if p <= top else rest).put(p, f, j)
+        self.own = own; self._tints = None; self.trial = ([] if top > end else before.trial[-2:]) + ([rest] if len(rest) >= 8 else []); return top
 
     def onto(self, new):
         """Where places on this route are on a newer one of the same tower -> function, None if they have too little in common"""
@@ -295,18 +314,18 @@ class Route:
         return min(c, key=lambda x: x[0], default=(0, b""))[1]
 
     def copy(self):
-        r = Route(); r.own, r.guide, r.links, r.off = self.own.copy(), self.guide, list(self.links), self.off.copy(); return r
+        r = Route(); r.own, r.guide, r.links, r.off = self.own.copy(), self.guide, list(self.links), self.off.copy(); r.trial = list(self.trial); return r
 
     def save(self, path):
         tmp = str(path) + ".tmp.npz"
-        np.savez(tmp, links=np.array(self.links).reshape(-1, 2), **self.own.pack(""), **self.off.pack("o_")); os.replace(tmp, path)
+        np.savez(tmp, links=np.array(self.links).reshape(-1, 2), **self.own.pack(""), **self.off.pack("o_"), **{k: x for i, v in enumerate(self.trial) for k, x in v.pack(f"t{i}_").items()}); os.replace(tmp, path)
         g = str(path)[:-4] + ".guide.npz"     # big and never changes, so it's written once
         if len(self.guide) and not os.path.exists(g): np.savez(tmp, **self.guide.pack("")); os.replace(tmp, g)
 
     @classmethod
     def load(cls, path):
         with np.load(path) as z: d = {k: z[k] for k in z.files}
-        r = cls(); r.own = Views.unpack(d, ""); r.off = Views.unpack(d, "o_"); g = str(path)[:-4] + ".guide.npz"
+        r = cls(); r.own = Views.unpack(d, ""); r.off = Views.unpack(d, "o_"); r.trial = [Views.unpack(d, f"t{i}_") for i in range(3) if f"t{i}_pos" in d]; g = str(path)[:-4] + ".guide.npz"
         if os.path.exists(g):
             with np.load(g) as z: r.guide = Views.unpack({k: z[k] for k in z.files}, "")
         r.links = [tuple(map(float, x)) for x in d.get("links", [])]
@@ -492,6 +511,7 @@ class Follow:
         # climbing past everything known: from where, views not counted yet, how far up, matches not believed yet, whether it put down new ground
         self.edge, self.hold, self.up, self.got, self.new = None, [], 0.0, [], False; self.active = 0.0; self.sure_to = 0.0
         # places beside the route: every unknown view, where falls led, matches with those, since when you're lost, when new ground ended in a fall
+        self.guessed = []; self.loft, self.low, self.first = None, [], 0.0      # a skip that isn't sure yet: (since when, when and where you were before), views from lower down since
         self.F, self.skips, self.skipped = None, [], []       # the colors of the floors, [where a skip starts, where it lands], skips done in this run
         self.zero, self.reach, self.leap, self.odd = None, 0.0, [], []       # when the timer was at 0. With that known, places nobody could have climbed to yet aren't believed
         self.dark, self.off, self.hits, self.lost, self.back = [], Views(), [], None, []; self.woke = 0.0; self.done = set(); self.more = []
@@ -529,7 +549,7 @@ class Follow:
             self.dark.append((t, feat0)); k = self.known(1); top = route.own.end          # above it, also where this run has been before: that was seen once, so a lot of it won't be recognized
             if k and len(route.own) and k[-1][1] >= top - 3 and t - k[-1][0] < 3: self.edge = k[-1]; self.up = k[-1][1]; self.got = []; self.hold = []; self.beyond(t, feat0)
             if last and t - last[0] < 60: self.wait.append((t, feat0))
-            if not self.edge and not (self.leap and t - self.leap[-1][0] < 3): self.lost_ground(t, go, route, jpg)
+            if not self.edge and not (self.leap and t - self.leap[-1][0] < 3 or self.low): self.lost_ground(t, go, route, jpg)
             return q
         if s >= SURE and last:
             if self.wait:                                # climbed normally in between: place those views
@@ -540,20 +560,47 @@ class Follow:
         self.K.append((t, q, s)); return q
 
     def too_far(self, t, q, jpg=b""):
-        """Is this further up than you could have climbed? Then it's a skip, or the tower data has a wrong picture there. The color of the floor
-        tells which. Skips you've done before are believed right away"""
-        k = self.known(1); a, p = k[-1] if k else (self.zero, 0.0); self.reach = max(self.reach, p); L = self.leap
+        """Is this further up than you could have climbed? Then it's a skip, or the tower data has a wrong picture there. The color of the floor tells
+        which. Without colors the way it ends does: back where you'd be if you had just kept climbing means there never was a skip. -> don't use this view"""
+        if self.edge: self.leap, self.loft, self.low = [], None, []; return False
+        k = self.known(1); a, p = k[-1] if k else (self.zero, 0.0)
+        if self.loft:                                    # up there, but not sure yet
+            t0, a0, p0 = self.loft
+            if q >= p - 4 or t - a > 6 and not self.low: self.low = []
+            else: return self.landed(t, q, a0, p0, a)
+            if t - t0 > 45: self.skipped.append((p0, self.first, False)); self.loft = None
+        self.reach = max(self.reach, p); L = self.leap
         if q <= self.reach + PACE[1] + PACE[0] * (t - a):
-            if len(L) >= 6 and L[-1][0] - L[0][0] >= 2.5: self.odd.append(([x[1] for x in L], sum(x[2] == -1 for x in L) >= 2 and not any(x[2] == 1 for x in L), L[-1][1] > PACE[1] + PACE[0] * (L[-1][0] - self.zero)))
-            self.leap = []; return False
-        self.leap = L = [x for x in L if t - x[0] < 40] + [(t, q, self.floor_says(p, q, jpg))]
-        L = [x for x in L if abs((x[1] - q) - (x[0] - t)) <= 1.8 + .5 * (t - x[0])]; yes, no = (sum(x[2] == v for x in L) for v in (1, -1)); floor = lambda x: bisect.bisect_right(self.starts, x + .5)
-        old = any(abs(p - x[0]) < 5 and abs(L[0][1] - x[1]) < 6 for x in self.skips)
-        sure = yes >= 2 and yes > 3 * no
-        if not (no < 2 and old and len(L) >= 3 or sure and len(L) >= 5 or not no and self.starts and floor(p) == floor(q) and len(L) >= 6
-                or not no and q <= PACE[1] + PACE[0] * (t - self.zero) and len(L) >= 25 and t - L[0][0] > 15): return True
-        self.skipped.append((p, L[0][1], sure)); self.leap = []; self.reach = q
-        if not self.edge: self.K += [(x[0], x[1], SURE) for x in L[:-1] if not self.K or x[0] > self.K[-1][0]]; self.wait = []       # you were up there since the first of those
+            if len(L) < 6 or L[-1][0] - L[0][0] < 1.5 or t - L[-1][0] > 8: self.leap, self.low = [], []; return False
+            return self.landed(t, q, a, p, L[-1][0])
+        self.low = []; self.leap = L = [x for x in L if t - x[0] < 40] + [(t, q, self.floor_says(p, q, jpg))]
+        L = [x for x in L if abs((x[1] - q) - (x[0] - t)) <= 1.8 + .5 * (t - x[0])]; yes, no = (sum(x[2] == v for x in L) for v in (1, -1))
+        old = any(abs(p - x[0]) < 5 and abs(L[0][1] - x[1]) < 6 for x in self.skips); sure = yes >= 2 and yes > 3 * no
+        if not (no < 2 and old and len(L) >= 3 or sure and len(L) >= 5 or not no and len(L) >= 12 and t - L[0][0] > 4): return True
+        if sure: self.skipped.append((p, L[0][1], True))
+        else: self.loft, self.first = (L[0][0], a, p), L[0][1]
+        self.leap = []; self.reach = q; self.K += [(x[0], x[1], SURE) for x in L[:-1] if not self.K or x[0] > self.K[-1][0]]; self.wait = []       # you were up there since the first of those
+        return False
+
+    def landed(self, t, q, a, p, left):
+        """Lower again after being somewhere you couldn't have climbed to. You were at p at the time a, the last view from up there was at the time left"""
+        self.low = [x for x in self.low if abs((x[1] - q) - (x[0] - t)) <= 1.8 + .5 * (t - x[0])] + [(t, q, SURE)]
+        if len(self.low) < 3: return True
+        t1, q1, _ = self.low[0]; L, low = self.leap, self.low[:-1]; rate = (q1 - p) / max(.5, t1 - a); wrong = t1 - a > 2 and (.7 < rate < 1.4 or .4 < rate < 1.9 and t1 - left < 1)
+        t0, up = (self.loft[0], self.first) if self.loft else (L[0][0], L[0][1]); old = any(abs(p - x[0]) < 5 and abs(up - x[1]) < 6 for x in self.skips)
+        early = not wrong and not old and left - t0 < 30 and up > PACE[1] + PACE[0] * (t0 - self.zero) + 6      # too soon for the timer. Seen like this twice it's a skip, see Store.skip
+        if early: self.guessed.append((p, up)); wrong = True
+        red = sum(x[2] == -1 for x in L) >= 2 and not any(x[2] == 1 for x in L)
+        if self.loft:
+            if wrong:                                    # take it all back
+                self.odd.append(([x[1] for x in self.K if x[0] >= t0], False)) if not early else None; self.K = [x for x in self.K if x[0] < t0]
+                self.keep, self.settled, self.base, self.at, self.mark, self.found = [], 0, 0, 0, None, []
+            else: self.skipped.append((p, self.first, False))
+        elif red or wrong: self.odd.append(([x[1] for x in L], red)) if red or not early else None
+        else:                                            # a real one, and you fell before that was clear
+            x = [x for x in L if abs((x[1] - L[-1][1]) - (x[0] - L[-1][0])) <= 1.8 + .5 * (L[-1][0] - x[0])]
+            if len(x) >= 6: self.K += [(b, c, SURE) for b, c, _ in x if not self.K or b > self.K[-1][0]]; self.skipped.append((p, x[0][1], False))
+        self.K += [x for x in low if not self.K or x[0] > self.K[-1][0]]; self.wait = []; self.leap, self.low, self.loft = [], [], None; self.reach = max(p, q)
         return False
 
     def floor_says(self, p, q, jpg):
