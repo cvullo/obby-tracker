@@ -5,6 +5,7 @@ import json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "towers.json"), encoding="utf8") as _f: GAME = json.load(_f)
 key = lambda s: re.sub(r"[^a-z0-9]", "", str(s).lower())
+HAVE = [t for t in GAME["towers"] if not t.get("nobadge")]
 TEA = {key(t["name"]): t for t in GAME["towers"]}
 def all_jump(name): return str((TEA.get(key(name)) or {}).get("badge", "")).startswith("AJ - ")       # this tower's badge is for doing it in all jump mode, so it says nothing about a real run
 WAITS = (4, 8, 15, 30, 60, 120, 180)          # seconds between looks for a new badge after a run
@@ -38,7 +39,7 @@ class Badges:
         os.replace(tmp, self.path); self.version += 1
 
     def info(self):
-        d = self.d; return dict(user=d["user"], shown=d["shown"], own=[n for n, v in d["own"].items() if v], got=d["got"], at=d["at"], state=d["state"], note=d["note"], busy=self.busy, known=len(d["own"]))
+        d = self.d; return dict(face=bool(d["uid"]) and d.get("face") == d["uid"], uid=d["uid"], user=d["user"], shown=d["shown"], own=[n for n, v in d["own"].items() if v], got=d["got"], at=d["at"], state=d["state"], note=d["note"], busy=self.busy, known=len(d["own"]), checked=list(d["own"]))
 
     def owns(self, name): return self.d["own"].get(name)        # True, False, or None when it isn't known
 
@@ -55,16 +56,32 @@ class Badges:
             x = ask("https://users.roblox.com/v1/usernames/users", dict(usernames=[d["user"]], excludeBannedUsers=False)).get("data")
             if not x: d.update(state="nouser", note=""); return False
             d.update(uid=x[0]["id"], user=x[0]["name"], shown=x[0].get("displayName") or "")
-        if any(t["name"] not in d["ids"] for t in GAME["towers"]) and time.time() - d.get("listed", 0) > 3600 or not d["ids"]:
-            ids, cur = {}, ""
-            for _ in range(20):
-                j = ask(f"https://badges.roblox.com/v1/universes/{GAME['universe']}/badges?limit=100&sortOrder=Asc" + (f"&cursor={urllib.parse.quote(cur)}" if cur else ""))
-                ids.update({key(b["name"]): b["id"] for b in j["data"]}); cur = j.get("nextPageCursor")
-                if not cur: break
-            d["ids"] = {t["name"]: ids[key(t.get("badge", t["name"]))] for t in GAME["towers"] if key(t.get("badge", t["name"])) in ids}
+        if any(t["name"] not in d["ids"] for t in HAVE) and time.time() - d.get("listed", 0) > 3600 or not d["ids"]:
+            new = {}
+            for g, u in (("tea", GAME["universe"]), ("ctt", GAME["ctt"]["universe"])):
+                ids, cur = {}, ""
+                for _ in range(20):
+                    j = ask(f"https://badges.roblox.com/v1/universes/{u}/badges?limit=100&sortOrder=Asc" + (f"&cursor={urllib.parse.quote(cur)}" if cur else ""))
+                    ids.update({key(b["name"]): b["id"] for b in j["data"]}); cur = j.get("nextPageCursor")
+                    if not cur: break
+                new.update({t["name"]: ids[key(t.get("badge", t["name"]))] for t in HAVE if t.get("game", "tea") == g and key(t.get("badge", t["name"])) in ids})
+            d["ids"] = new
             d["listed"] = time.time(); d["own"] = {n: v for n, v in d["own"].items() if n in d["ids"]}
+        self.picture()
         if not ask(f"https://inventory.roblox.com/v1/users/{d['uid']}/can-view-inventory").get("canView"): d.update(state="off", note=""); return False
         return True
+
+    def picture(self):
+        """Your avatar's face for the profile page, once a day"""
+        d = self.d; p = os.path.join(os.path.dirname(self.path), "avatar.png")
+        if d.get("face") == d["uid"] and os.path.exists(p) and time.time() - os.path.getmtime(p) < 86400: return
+        try:
+            u = ask(f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={d['uid']}&size=150x150&format=Png&isCircular=false")["data"][0]["imageUrl"]
+            if not re.match(r"https://[\w.-]+\.rbxcdn\.com/", u): return
+            with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "ObbyTracker"}), timeout=12) as r: x = r.read(2000000)
+            with open(p, "wb") as f: f.write(x)
+            d["face"] = d["uid"]
+        except (Unavailable, OSError, ValueError, KeyError, IndexError, TypeError): pass
 
     def check(self, names=None, tell=True):
         """Asks about these towers, or every one. -> names that are new. Raises Unavailable if Roblox can't be asked"""
@@ -99,7 +116,7 @@ class Badges:
         except Exception as e: self.say("badges:", e)
         while not self.stop:
             wait = 600
-            if self.d["user"] and (time.time() - self.d["at"] > 6 * 3600 or any(t["name"] not in self.d["ids"] for t in GAME["towers"]) and time.time() - self.d.get("listed", 0) > 3600) and self.d["state"] != "nouser" or self.wake.is_set():
+            if self.d["user"] and (time.time() - self.d["at"] > 6 * 3600 or any(t["name"] not in self.d["ids"] for t in HAVE) and time.time() - self.d.get("listed", 0) > 3600) and self.d["state"] != "nouser" or self.wake.is_set():
                 self.wake.clear()
                 try: self.check(); self.say("badges", self.d["state"], sum(map(bool, self.d["own"].values())), "of", len(self.d["own"]))
                 except Unavailable as e: self.say("badges:", e); wait = 60

@@ -247,6 +247,7 @@ def doing():
             return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at floor {S.floor(S.db['towers'][t], q)}, {f(q)}: {last}" if n else "No fails"
         if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
         t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
+    if i == "spectating": return "Spectating", "Nothing is counted while you watch someone", "dim"
     if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts by itself when you enter one", "dim"
     if i == "naming": return "New run", "Working out which tower this is", "mid"
     if i == "untaught": return L.unknown or "Unknown tower", "This tower isn't tracked, it has no data yet", "bad"
@@ -427,6 +428,7 @@ def post(path, b):
                 elif k in ("ov_x", "ov_y"): db["settings"][k] = None if v is None else int(v)
                 elif k == "theme": db["settings"][k] = re.sub(r"\W", "", str(v))[:20]
                 elif k in ("snd_pc", "snd_mic"): db["settings"][k] = str(v)[:200]
+                elif k == "keys": db["settings"][k] = v if v in ("auto", "screen", "keyboard") else "auto"
                 elif k == "clip_q": db["settings"][k] = v if v in QUALITY else "medium"
                 elif k == "clip_res": db["settings"][k] = 720 if int(v) < 1080 else 1080
                 elif k == "clip_fps": db["settings"][k] = 60 if int(v) > 30 else 30
@@ -468,6 +470,10 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/tea": return self.send(200, badges.GAME)
             if p == "/font":
                 with open(os.path.join(HERE, "scenes", "title.woff2"), "rb") as f: return self.send(200, f.read(), "font/woff2", [("Cache-Control", "max-age=864000")])
+            if p == "/avatar.png":
+                try:
+                    with open(os.path.join(S.root, "avatar.png"), "rb") as f: return self.send(200, f.read(), "image/png")
+                except OSError: return self.send(404, dict(error="No picture"))
             if p == "/icon.png":
                 with open(os.path.join(HERE, "icon.png"), "rb") as f: return self.send(200, f.read(), "image/png")
             if p == "/api/files": return self.send(200, dict(files=folder_files(), ok=os.path.isdir(S.settings["folder"])))

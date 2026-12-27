@@ -9,7 +9,7 @@ SHOW = .30          # below this it says it isn't sure
 def save_moves(root, rid, r, t0, piece=False):
     """piece: a few seconds around one moment, kept until the whole run has been read"""
     if piece: rid += "_p"
-    d = os.path.join(root, "moves"); os.makedirs(d, exist_ok=True); k = r["keys"] >= guess.CUT; seen = guess.Moves(r["keys"], r["turn"], t0, r["fps"]).seen
+    d = os.path.join(root, "moves"); os.makedirs(d, exist_ok=True); k = r["keys"] if r["keys"].dtype == bool else r["keys"] >= guess.CUT; seen = guess.Moves(r["keys"], r["turn"], t0, r["fps"]).seen
     p = os.path.join(d, f"{rid}_{int(t0 * 10) % 10 ** 9}.npz"); tmp = p + ".tmp.npz"
     np.savez_compressed(tmp, keys=np.packbits(k, axis=0), n=len(k), fps=r["fps"], seen=seen, turn=np.float16(r["turn"]), t0=float(t0)); os.replace(tmp, p); return seen
 
@@ -66,7 +66,7 @@ def study(db, lib, f, own=None):
 
 
 NOTE = (("Turned too early", r"turn\w* .{0,12}(early|soon)|(early|soon)\w* turn"), ("Turned too late", r"turn\w* .{0,12}late|late\w* turn|didn'?t turn"), ("Wrong angle", r"angle"),
-        ("Jumped too early", r"jump\w* .{0,12}(early|soon)|early jump"), ("Jumped too late", r"jump\w* .{0,12}late|late jump|didn'?t jump|walked off"), ("Hit my head", r"\bhead"), ("Lodge", r"\blodge"), ("Truss", r"\btruss"))
+        ("Jumped too early", r"jump\w* .{0,12}(early|soon)|early jump"), ("Jumped too late", r"jump\w* .{0,12}late|late jump|didn'?t jump|walked off"), ("Hit my head", r"\bhead"), ("Lodge", r"\blodge"), ("Truss", r"\btruss"), ("Client object", r"client.?object|\bplatform|button|conveyor|\bvine|fad(e|ed|ing)\b|honey"))
 
 
 def reasons(f):
@@ -77,10 +77,16 @@ def reasons(f):
 def taught(f): return f["hidden"] and not f.get("auto") and not f.get("same_drop")
 
 
+try:
+    with open(os.path.join(os.path.dirname(__file__), "training.json"), encoding="utf8") as _f: TRAINING = json.load(_f)      # fails somebody already explained, so the guesses don't start from nothing
+except (OSError, ValueError): TRAINING = []
+
+
 def refit(db):
     """Learn from every reason and every 'not a fail' as they stand now, then guess again for the rest."""
     F = list(db["fails"].values()); R = {f["id"]: reasons(f) for f in F}
-    T = guess.Teacher([(np.array(f["x"]), R[f["id"]], f["tower"], f["pos"]) for f in F if f.get("x") and R[f["id"]] and not f["hidden"]])
+    T = guess.Teacher([(np.array(f["x"]), R[f["id"]], f["tower"], f["pos"]) for f in F if f.get("x") and R[f["id"]] and not f["hidden"]]
+                      + [(np.array(e["x"]), e["reasons"], e["tower"], e["pos"]) for e in TRAINING if e["id"] not in db["fails"] and len(e["x"]) == len(guess.FEATS)])
     N = guess.NotFail([f for f in F if taught(f)], [f for f in F if not f["hidden"] and (R[f["id"]] or f.get("sure"))])
     for f in F:
         if f.get("x"):
@@ -113,6 +119,14 @@ def told(f, before):
 def big(f): return f["pos"] - f["to"] >= 8 or f["ended"]
 
 
+def typed(r, src, t0, always=False):
+    """Uses what was really pressed on the keyboard when the game's key display wasn't on screen (or always, if you want that)"""
+    from . import keys
+    if not len(r["keys"]) or not always and guess.Moves(r["keys"], r["turn"], t0, r["fps"]).seen: return r
+    k = keys.load(str(src) + keys.EXT, t0, len(r["keys"]), r["fps"])
+    return r if k is None else dict(r, keys=k)
+
+
 def job(root, path):
     """Runs as its own lowest-priority program. Reads a finished run (or the moments around one fail) from its small video."""
     import cv2
@@ -122,12 +136,16 @@ def job(root, path):
     def pause():
         d = time.perf_counter() - mark[0]
         if j.get("rest") and d > .02: time.sleep(d * j["rest"]); mark[0] = time.perf_counter()
+    ui = j.get("ui") or db.get("ui", 1); game = (db["towers"].get(j.get("tid")) or {}).get("game", "tea"); mode = db["settings"].get("keys", "auto")
+    def read(start, length, t0, **k):
+        r = moves.read(j["src"], start, length, ui=ui, game=game, **k)
+        return r if mode == "screen" else typed(r, j["src"], t0, mode == "keyboard")
     if j.get("practice"):                          # only the moments around your tries, the rest isn't needed
         for a, b in j["wins"]:
-            r = moves.read(j["src"], max(0, a - j["t0"]), b - a, pause=pause)
+            r = read(max(0, a - j["t0"]), b - a, max(a, j["t0"]), pause=pause)
             if len(r["keys"]) > 60: save_moves(root, j["rid"], r, max(a, j["t0"]))
         return print(json.dumps({"_ways": {j["tid"]: ways.jumps(db, lib, j["tid"])}}))
-    r = moves.read(j["src"], j.get("start"), j.get("length") or (7.6 if j.get("fail") else None), pause=pause if j.get("gentle", True) else None); out = {}
+    r = read(j.get("start"), j.get("length") or (7.6 if j.get("fail") else None), j["t0"], pause=pause if j.get("gentle", True) else None); out = {}
     if len(r["keys"]) > 60:
         if j.get("fail"):
             f = db["fails"].get(j["fail"]); s = study(db, lib, f, guess.Moves(r["keys"], r["turn"], j["t0"], r["fps"])) if f else None

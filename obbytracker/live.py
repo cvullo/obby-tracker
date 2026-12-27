@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import desktop, practice, tracker, vision, ways
+from . import desktop, keys, practice, tracker, vision, ways
 from .audio import Sound
 from .store import ffmpeg, mbps, FLAGS
 
@@ -45,7 +45,7 @@ class Feed:
 
     def __init__(self, finder, win, encoder, h=1080, fps=30, rate=5.0, keep=60):
         self.dir = tempfile.mkdtemp(prefix="obby_"); self.users = 0; self.lock = threading.Lock(); self.closed = False; self.made = time.time()
-        self.h = h; self.w = 640 if h == 360 else max(640, round(win["w"] * h / win["h"] / 2) * 2); self.size = (win["id"], win["w"], win["h"])
+        self.h = h; self.w = max(640 if h > 360 else 320, round(win["w"] * h / win["h"] / 2) * 2); self.size = (win["id"], win["w"], win["h"])
         pre, src, gpu = finder.source(win, self.w, h, fps)
         down = "hwdownload,format=bgra" if gpu else "format=bgra"
         graph = f"{src},split=2[a][b];[a]fps={FPS},{down}[v];[b]fps={fps}" + ("" if gpu else ",format=yuv420p") + "[c]" if encoder else f"{src},fps={FPS},{down}[v]"
@@ -120,8 +120,8 @@ REACT = 8.0             # how long after a fail a reaction still belongs to it
 class Live:
     def __init__(self, store, finder=None):
         self.S, self.finder = store, finder
-        self.status, self.error, self.focused = "starting", None, False; self.B = None
-        self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(); self.stop = False
+        self.status, self.error, self.focused = "starting", None, False; self.keys = None; self.watch = 0; self.back = False; self.B = None
+        self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(scale=store.db.get("ui", 1)); self.stop = False
         self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
         self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
         self.logf = os.path.join(store.root, "live_log.txt")
@@ -139,6 +139,7 @@ class Live:
         if self.finder is None:
             if not WIN: self.status = "unsupported"; return
             self.finder = Windows()
+        if WIN: self.keys = keys.Keys(lambda: self.focused and self.S.settings["guess"] and self.S.settings["keys"] != "screen")
         for x in os.listdir(self.pend):              # left over from being closed halfway
             if x.endswith(".ts") and not os.path.exists(os.path.join(self.pend, x + ".json")): os.remove(os.path.join(self.pend, x))
         for f in (self.main, self.after): threading.Thread(target=self.guard, args=(f,), daemon=True).start()
@@ -215,6 +216,7 @@ class Live:
                         self.shut(); check = now + min(30, fails * 2)
                     if self.win and not self.feed and not self.win["minimized"] and self.win["w"] > 300 and check <= now + 1:
                         self.cfg = cfg; low = cfg[0] < 1080 and self.encoder       # smaller clips come from a second, smaller look at the window
+                        if self.lay.native != self.win["h"]: self.lay = vision.Layout(self.win["h"], self.lay.scale)      # another window size: the game's text may be another size now
                         self.feed = Feed(self.finder, self.win, None if low else self.encoder, 1080, cfg[1] if not low else 30, cfg[2], cfg[3]); self.say("capture on", self.win, cfg)
                     if self.feed and self.encoder:
                         self.extra("small", cfg[0] < 1080, cfg[0], cfg[1], cfg[2], cfg[3]); self.extra("moves", s["guess"], 360, 60, 2.4, SMALL)
@@ -224,7 +226,11 @@ class Live:
                 if not self.feed: time.sleep(.3); continue
                 x = self.feed.take()
                 if x is None: self.reactions(); self.due_clips(); continue
-                t0 = time.perf_counter(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay); fails = 0; self.error = None
+                t0 = time.perf_counter(); vision.ME[:] = self.me(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay); fails = 0; self.error = None
+                if f["go"] is None and self.keys: f["go"] = self.keys.moving(x[0])
+                if self.lay.seen == 5 and abs(self.lay.scale - S.db.get("ui", 1)) > .004:
+                    self.say("the game's text is", round(self.lay.scale, 3), "times as big, window", self.win)
+                    with S.lock: S.db["ui"] = self.lay.scale; S.save()
                 self.view(x[0], f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
                 if len(self.cost) == 300: c = sorted(self.cost); self.say(f"cost per picture: usual {c[150]*1000:.0f} ms, worst {c[-1]*1000:.0f} ms, skipped {self.feed.lost}"); self.cost.clear()
         finally:
@@ -250,7 +256,22 @@ class Live:
             setattr(self, name, Feed(self.finder, self.win, self.encoder, h, fps, rate, keep)); self.say(name, "capture on", h, fps)
 
     # -- following
+    def me(self):
+        d = self.B.d if self.B else {}; return [n for n in (d.get("user"), d.get("shown")) if n and all(c.isascii() and (c.isalnum() or c == "_") for c in n)]
+
+    def watching(self, t, f):
+        """While you're spectating somebody nothing is learned, followed or counted. Your own run waits where it was"""
+        if f.get("watch"):
+            if not self.watch: self.say("spectating")
+            self.watch = 3; self.status = "spectating"
+        elif self.watch: self.watch -= 1                   # the camera is on its way back
+        if not self.watch: return False
+        if self.run and self.last: self.last = (t, self.last[1]); self.rest.watching(t); self.back = True
+        if self.prac: self.prac["last"] = t; self.prac["rest"].watching(t)
+        return True
+
     def view(self, t, f):
+        if self.watching(t, f): return
         f["t"] = t; v = f["timer"]; on = self.mode.step(f.get("blue")); was = self.tid
         self.practicing(t, f, was) if on or self.prac else None
         if on:                # practice or all jump mode: never counts, whatever happens in it
@@ -264,6 +285,8 @@ class Live:
         if isinstance(v, float): self.lesson_add(f)
         if isinstance(v, float):
             if self.run and self.last and v < self.last[1] - 1: self.finish("left" if self.lobby >= 6 else "reset")      # a death only flashes 00:00.00, being back in the lobby stays
+            if self.run and self.back and abs(t - v - self.run["off"]) > 3: self.finish("reset")      # another run by now, it began while you were spectating
+            self.back = False
             if self.run is None: self.clear(); self.run = dict(off=t - v); self.rest = tracker.Idle(t - v if v < 3 else t)
             self.last = (t, v); self.timer = v; self.lobby = 0; self.status = "tracking" if self.tid else "naming" if self.unknown is None else "untaught"
         elif self.run:
@@ -294,7 +317,7 @@ class Live:
                 p["strips"] = p["strips"][-19:] + [f["strip"]]
                 if len(p["strips"]) == 20 and p["n"] % (100 if p["sure"] else 10) == 0:
                     w, moved = vision.name_mark(p["strips"])
-                    with self.S.lock: x = self.S.by_name(w) if moved > 22 else None
+                    with self.S.lock: x = self.S.by_name(w, vision.game()) if moved > 22 else None
                     if moved > 22: p["miss"] = 0 if x else p["miss"] + 1
                     if x and p["sure"] and x != p["tower"]: self.practice_over(); return self.practicing(t, f, x)     # another tower
                     if x and x != p["tower"]: p.pop("runs", None)
@@ -362,7 +385,7 @@ class Live:
         except ValueError: return
         def go():
             try:
-                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(M[0][0], M[-1][1], path, False)
+                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(M[0][0], M[-1][1], path, False); self.keys and self.keys.save(path, M[0][0], M[-1][1])
                 with open(path + ".json", "w", encoding="utf8") as f: json.dump(meta, f)
             except Exception as e: self.say("practice movements not kept", e)
             finally: feed.__exit__()
@@ -394,15 +417,15 @@ class Live:
             self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
 
     def name(self):
-        S = self.S; t = None; w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
+        S = self.S; t = None; g = S.game(self.fs[-60:]); w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
         with S.lock:
-            if moved > 22: t = S.by_name(w)                  # a tower we know: a few seconds is enough
+            if moved > 22: t = S.by_name(w, g)                  # a tower we know: a few seconds is enough
             m = vision.read_name([x["strip"] for x in self.fs[-100:]]) if t is None and moved > 22 and len(self.fs) >= 60 and len(self.fs) % 30 == 0 else None
-            if t is None and m is not None: t = S.by_name(m)
+            if t is None and m is not None: t = S.by_name(m, g)
             if t is None and m is not None:
                 t = S.identify(self.fs[-300:], False)
                 if t is None and self.unknown is None: self.unknown = ""; self.say("in a tower that has no data")
-            if t is None and m is None and len(self.fs) in (100, 200, 300, 400): t = S.by_view([x["feat"] for x in self.fs[-100:]])
+            if t is None and m is None and len(self.fs) in (100, 200, 300, 400): t = S.by_view([x["feat"] for x in self.fs[-100:]], S.of(g))
             if t is None and self.unknown is None and len(self.fs) >= 290: self.unknown = ""
             if t is None: return
             if not S.ready(t): self.unknown = S.db["towers"][t]["name"]; return
@@ -548,7 +571,7 @@ class Live:
         except ValueError: return
         def go():
             try:
-                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(a, b, p, False)
+                time.sleep(0 if feed.closed or feed.dead else SEG + 1); meta["t0"] = feed.clip(a, b, p, False); self.keys and self.keys.save(p, a, b)
                 with open(p + ".json", "w", encoding="utf8") as f: json.dump(meta, f)
             except Exception as e: self.say("movements not kept", e)
             finally: feed.__exit__()
@@ -566,9 +589,9 @@ class Live:
                 with feed:
                     self.S.known_moves(rid, known) if rid and (made or f["run"] == rid) else None
                     if made:
-                        t0 = feed.clip(at - 5.5, at + 2.6, p, False); err = self.S.run_moves(dict(rid=rid, tid=self.tid, spot=made[0], src=p, t0=t0, rest=1), IDLE)
+                        t0 = feed.clip(at - 5.5, at + 2.6, p, False); self.keys and self.keys.save(p, at - 5.5, at + 2.6); err = self.S.run_moves(dict(rid=rid, tid=self.tid, spot=made[0], src=p, t0=t0, rest=1), IDLE)
                         return self.say("made it", round(made[0], 1), err or [(f["id"], f.get("same"), f.get("guess"), f.get("why")) for f in list(self.S.db["fails"].values()) if f["run"] == rid and abs(f["pos"] - made[0]) < 2])
-                    t0 = feed.clip(f["t"] - 6, f["t"] + (6.5 if f["ended"] or f["pos"] - f["to"] >= 8 else 1.6), p, False)
+                    t0 = feed.clip(f["t"] - 6, f["t"] + (6.5 if f["ended"] or f["pos"] - f["to"] >= 8 else 1.6), p, False); self.keys and self.keys.save(p, f["t"] - 6, f["t"] + 7)
                     err = self.S.run_moves(dict(rid=f["run"], tid=f["tower"], fail=fid, src=p, t0=t0, rest=1), IDLE)
                     self.say("guess", fid, err or f.get("guess"), f.get("why"), "flung" if f.get("flung") else "")
             except Exception as e: self.say("guess failed", fid, e)
@@ -588,7 +611,7 @@ class Live:
                 if not err: t = time.time(); err = self.S.run_moves(dict(j, rest=rest), IDLE, lambda c: setattr(self, "child", c)); self.say("movements read", j["rid"], f"{time.time() - t:.0f}s", err or "")
             finally:
                 self.child = None
-                for q in (p, p[:-5]):
+                for q in (p, p[:-5], p[:-5] + keys.EXT):
                     try: os.remove(q)
                     except OSError: pass
             return True
@@ -602,7 +625,7 @@ class Live:
         L = self.lesson
         if not L or len(L["fs"]) >= 27000: return        # 90 minutes at most
         if L["fs"] and not f.get("go") and float(L["fs"][-1]["feat"].thumb @ f["feat"].thumb) > .995: return
-        L["at"] += 1 / FPS; L["fs"].append(dict(t=L["at"], timer=None, feat=f["feat"], go=f.get("go"), jpg=f["jpg"], strip=f["strip"] if len(L["fs"]) < 600 else None))
+        L["at"] += 1 / FPS; L["fs"].append(dict(t=L["at"], timer=None, game=vision.game(), feat=f["feat"], go=f.get("go"), jpg=f["jpg"], strip=f["strip"] if len(L["fs"]) < 600 else None))
 
     def lesson_stop(self):
         L, self.lesson = self.lesson, None

@@ -1,6 +1,6 @@
 # Obby Tracker
 
-Tracks every fail and completion in *The Eternal Abyss* towers while you play: how far up you were, how far you fell, clips, reasons, stats and flukes.
+Tracks every fail and completion in *The Eternal Abyss* and *Community Top Towers* while you play: how far up you were, how far you fell, clips, reasons, stats and flukes.
 
 It only looks at your screen, like a recorder does. It never touches Roblox.
 
@@ -19,7 +19,7 @@ Windows may say it doesn't know the program. Press **More info**, then **Run any
 2. Before a tower can be tracked, it has to learn it. Open **Add a tower** and do the tower once in all jump mode.
 3. Mark where each floor starts. After that it tracks every run by itself.
 
-Play with the run timer visible. Guessing why you fell also needs the game's key display on screen.
+Play with the run timer visible. Guessing why you fell uses the game's key display, or the climbing keys on your keyboard if that's off.
 
 The **How it works** page inside the program explains everything: what the words mean, every page, practice runs and the overlay.
 
@@ -37,4 +37,4 @@ The **How it works** page inside the program explains everything: what the words
 A button shows up in the program when there's a new version. Your fails, clips and settings stay on your PC and are never sent anywhere.
 
 ---
-Background pictures are from [The Eternal Abyss Wiki](https://pom2.fandom.com). Difficulties are from [Obby Ranks](https://obbyranks.com). Not made by or connected to Roblox or The Eternal Abyss.
+Background pictures are from [The Eternal Abyss Wiki](https://pom2.fandom.com). Difficulties are from [Obby Ranks](https://obbyranks.com) and the Top Towers Community List. Not made by or connected to Roblox, The Eternal Abyss or Community Top Towers.

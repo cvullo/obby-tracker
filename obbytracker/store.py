@@ -4,9 +4,9 @@ import numpy as np, cv2
 from . import tracker, vision
 
 REASONS = ["Turned too early", "Turned too late", "Wrong angle", "Jumped too early", "Jumped too late",
-           "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Flung", "Misc", "Can't explain it"]
+           "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Client object", "Flung", "Misc", "Can't explain it"]
 DEFAULTS = dict(folder=os.path.join(os.path.expanduser("~"), "Videos"), clip_min=30, clip_before=5, clip_after=3, limit_gb=5.0,
-                clip_res=1080, clip_fps=30, clip_q="medium", snd_pc="default", snd_mic="off", vol_pc=100, vol_mic=100, guess=True,
+                clip_res=1080, clip_fps=30, clip_q="medium", snd_pc="default", snd_mic="off", vol_pc=100, vol_mic=100, guess=True, keys="auto",
                 live=True, roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
 FORMAT = 2
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -149,9 +149,9 @@ class Store:
         return {**DEFAULTS, **self.db["settings"]}
 
     # -- towers
-    def new_tower(self, name, short="", floors=10):
+    def new_tower(self, name, short="", floors=10, game="tea"):
         tid = uuid.uuid4().hex[:8]
-        self.db["towers"][tid] = dict(id=tid, name=name, short=short, difficulty=None, pb=None, spots={}, ok_drops=[], nets=[], name_mark=None,
+        self.db["towers"][tid] = dict(id=tid, name=name, short=short, game=game, difficulty=None, pb=None, spots={}, ok_drops=[], nets=[], name_mark=None,
                                       floors=[dict(n=i + 1, diff=None, start=0.0 if i == 0 else None) for i in range(floors)])
         return tid
 
@@ -236,9 +236,17 @@ class Store:
         m = np.clip(self.mark(tid), 0, None); m = (m / (np.percentile(m, 99.5) + 1e-6) * 255).clip(0, 255).astype(np.uint8)
         return cv2.imencode(".png", cv2.resize(m, (720, 69), interpolation=cv2.INTER_CUBIC))[1].tobytes()
 
-    def by_name(self, m):
+    def of(self, game):
+        """The towers of one game"""
+        return [t for t, x in self.db["towers"].items() if x.get("game", "tea") == (game or "tea")]
+
+    @staticmethod
+    def game(fs):
+        g = [f["game"] for f in fs if f.get("game")]; return "ctt" if g.count("ctt") * 2 > len(g) else "tea"
+
+    def by_name(self, m, game=None):
         best, bt = 0, None
-        for t in self.db["towers"]:
+        for t in self.of(game):
             k = self.mark(t)
             if k is not None:
                 x = vision.name_score(k / (np.linalg.norm(k) + 1e-6), m)
@@ -247,23 +255,23 @@ class Store:
 
     def by_view(self, feats, only=None):
         probe = feats[::max(1, len(feats) // 40)]
-        score = {t: sum(self.route(t).locate(p)[1] >= tracker.SURE for p in probe) for t in (only or self.db["towers"])}
+        score = {t: sum(self.route(t).locate(p)[1] >= tracker.SURE for p in probe) for t in (self.db["towers"] if only is None else only)}
         top = max(score, key=score.get, default=None)
         return top if top and score[top] >= max(3, len(probe) * .1) else None
 
     def identify(self, fs, create=True):
         """Tower name on screen first, then the views. -> tower id, making a new tower if it's a new name"""
-        m = vision.read_name([f["strip"] for f in fs[5:400]])
+        m = vision.read_name([f["strip"] for f in fs[5:400]]); g = self.game(fs)
         if m is not None:
-            t = self.by_name(m)
+            t = self.by_name(m, g)
             if t: return t
-            nameless = [t for t in self.db["towers"] if not self.db["towers"][t]["name_mark"]]
+            nameless = [t for t in self.of(g) if not self.db["towers"][t]["name_mark"]]
             t = self.by_view([f["feat"] for f in fs], nameless) if nameless else None
             if not t:
                 if not create: return None
-                t = self.new_tower("New tower")
+                t = self.new_tower("New tower", game=g)
             self.set_mark(t, m); return t
-        return self.by_view([f["feat"] for f in fs])
+        return self.by_view([f["feat"] for f in fs], self.of(g))
 
     @staticmethod
     def floor(tower, pos):
@@ -645,14 +653,14 @@ class Store:
     def teach(self, tid, fs, fresh=None, tick=None):
         """Learn a tower from someone going through it with checkpoints. Nothing in it counts as a run or a fail.
         tid None = the tower on screen, or a new one set up with fresh = dict(name, difficulty, floors). -> dict about what was learned"""
-        m = vision.read_name([f["strip"] for f in fs if f.get("strip") is not None][5:400])
-        if tid is None: tid = self.by_name(m) if m is not None else None
+        m = vision.read_name([f["strip"] for f in fs if f.get("strip") is not None][5:400]); g = self.game(fs)
+        if tid is None: tid = self.by_name(m, g) if m is not None else None
         r = self.route(tid).copy() if tid else tracker.Route(); had = r.own.end; back, secs = tracker.teach(r, fs, tick)
         if len(r.own) < 20 or secs < 5: raise ValueError("There wasn't enough climbing in that to learn from." if not had else "That didn't line up with what's already known about this tower. It has to start on a part that's already known, best at the bottom.")
         with self.lock:
             new = tid is None
             if new:
-                f = fresh or {}; tid = self.new_tower(str(f.get("name") or "New tower")[:80], floors=min(100, max(1, int(f.get("floors") or 10)))); d = f.get("difficulty")
+                f = fresh or {}; tid = self.new_tower(str(f.get("name") or "New tower")[:80], floors=min(100, max(1, int(f.get("floors") or 10))), game=g); d = f.get("difficulty")
                 self.db["towers"][tid]["difficulty"] = min(20., max(.1, float(d))) if d not in (None, "") else None
             elif fresh and fresh.get("name") and self.db["towers"][tid]["name"] == "New tower":       # it had already found this tower by itself
                 tw = self.db["towers"][tid]; tw["name"] = str(fresh["name"])[:80]

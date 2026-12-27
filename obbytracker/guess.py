@@ -13,7 +13,7 @@ W, A, S, D, FLIP, SHIFT, SPACE, LEFT, RIGHT = range(9)
 CUT = np.array([228, 224, 226, 226, 215, 217, 221, 226, 226], np.float32)
 BEFORE, AFTER = 4.0, 1.0            # seconds looked at around the moment it went wrong
 REASONS = ["Turned too early", "Turned too late", "Wrong angle", "Jumped too early", "Jumped too late",
-           "Early jump or bad turn", "Hit my head", "Lodge", "Truss"]
+           "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Client object"]
 FEATS = ["jump_early", "jump_late", "no_jump", "turn_early", "turn_late", "turn_less", "turn_more", "shift_early", "shift_late",
          "move_early", "move_late", "nothing_odd", "both", "hold", "climb", "first_jump", "first_turn", "first_shift"]
 
@@ -166,7 +166,7 @@ def features(f, cmp):
 def _start():
     """Where it starts before you've taught it anything."""
     M = np.zeros((len(REASONS), len(FEATS) + 1)); f = {n: i for i, n in enumerate(FEATS)}; r = {n: i for i, n in enumerate(REASONS)}
-    M[:, -1] = [-1.9, -1.9, -1.9, -1.9, -2.3, -2.0, -3.2, -3.0, -3.2]
+    M[:, -1] = [-1.9, -1.9, -1.9, -1.9, -2.3, -2.0, -3.2, -3.0, -3.2, -3.4]
     for a, b, w in (("Turned too early", "turn_early", 2.8), ("Turned too early", "first_turn", .5), ("Turned too late", "turn_late", 2.8), ("Turned too late", "first_turn", .5), ("Turned too late", "turn_less", .4),
                     ("Wrong angle", "turn_less", 2.4), ("Wrong angle", "turn_more", 2.4), ("Jumped too early", "jump_early", 2.8), ("Jumped too early", "first_jump", .5), ("Jumped too late", "jump_late", 2.8), ("Jumped too late", "no_jump", 2.4),
                     ("Early jump or bad turn", "both", 2.6), ("Early jump or bad turn", "jump_early", .8), ("Early jump or bad turn", "nothing_odd", .5), ("Hit my head", "nothing_odd", .8),

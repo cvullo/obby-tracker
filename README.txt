@@ -10,7 +10,7 @@ It opens in its own window, not in a browser. It works without internet once it'
 Closing the window doesn't stop tracking. The icon by the clock stays: click it to open the window again, right-click it to quit.
 If Windows says it doesn't know Obby Tracker.exe, double-click Start.bat instead. It opens the same program.
 
-Record full screen at 1920x1080 with the run timer visible.
+Record full screen, at any resolution, with the run timer visible.
 LIVE TRACKING: leave the program open and play. It follows you while Roblox is the window you're in.
 It looks at the screen like a recorder does. It never touches Roblox.
 Updates: when there's a new version, a button shows up at the top left of the program. Press it and it installs itself and restarts,

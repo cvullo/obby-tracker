@@ -39,6 +39,12 @@ class Idle:
 
     def away(self, t): self.gone = t                    # tabbed out or minimized, also when there are no pictures
 
+    def watching(self, t):
+        """Spectating somebody isn't playing either"""
+        if self.spans and self.spans[-1][1] == self.t == self.last: self.spans[-1] = (self.spans[-1][0], t)
+        else: self.spans.append((self.last if t - self.last > AFK else min(self.t, t), t))
+        self.t = self.last = t; self.ref = None
+
     def step(self, t, feat, go=None, away=False):
         """-> 0 playing, 1 tabbed out, 2 nothing has moved for a while"""
         was, self.t = self.t, t; gap = t - was > 2 and not (self.gone and self.gone > was)
