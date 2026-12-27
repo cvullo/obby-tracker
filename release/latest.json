@@ -1,7 +1,7 @@
 {
- "version": "0.31",
- "build": 27,
- "file": "Obby-Tracker-b27.zip",
- "sha256": "070b8c734c19f1fc61b5ecb83698a3cf4ed80179c2de55be75b27f40ed4a4472",
- "notes": "- Being flung is recognized with any avatar, not just white and blue ones\n- Tracks much better in very dark spots\n- How it works page: avatars, dark spots and invisible parts explained"
+ "version": "0.35",
+ "build": 28,
+ "file": "Obby-Tracker-b28.zip",
+ "sha256": "8f92365583999af45c0a5468cd55adfecc6093b4941bf8a0c3416e8883ce5285",
+ "notes": "- Community Top Towers works too, with its own list of 85 towers\n- Works at any screen resolution and Windows display scale\n- Guesses work without the game's key display: it reads the climbing keys from your keyboard while you're in Roblox. You can turn that off in Settings, under Fails\n- Guesses start out knowing fails that were already explained\n- Nothing is counted while you're spectating someone\n- Profile page with your badges, hardest towers and playtime\n- Client object is a fail reason now\n- Settings are in tabs, with a search\n- Tower data can adjust each floor's punishment from your own fails"
 }
