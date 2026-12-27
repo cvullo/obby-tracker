@@ -555,7 +555,8 @@ class Store:
         self.save(); p = os.path.join(self.root, "moves", f"job_{uuid.uuid4().hex[:8]}.json"); os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf8") as f: json.dump(j, f)
         try:
-            c = subprocess.Popen([sys.executable, "-c", "import sys; from obbytracker.brain import job; job(*sys.argv[1:])", self.root, p], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            from . import desktop
+            c = subprocess.Popen(desktop.host() + ["-c", "import sys; from obbytracker.brain import job; job(*sys.argv[1:])", self.root, p], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  creationflags=FLAGS if flags is None else flags, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             started(c); out, err = c.communicate()
             if c.returncode: return err[-600:].decode(errors="replace") or "stopped"
@@ -568,9 +569,9 @@ class Store:
             except OSError: pass
 
     def was_flung(self, f):
-        """The game threw you, so that's the reason unless you already gave one. It counts as unexplained. You can take it off like any other reason"""
-        f["flung"] = True
-        if not f["reasons"]: f["reasons"] = ["Flung"]
+        """The game threw you, so that's added to the reasons. It counts as unexplained. You can take it off like any other reason"""
+        f["flung"] = f["flung_in"] = True
+        if "Flung" not in f["reasons"]: f["reasons"] = [r for r in REASONS if r in f["reasons"] or r == "Flung"]
 
     def think(self):
         from . import brain

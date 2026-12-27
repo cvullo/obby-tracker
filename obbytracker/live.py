@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import tracker, vision
+from . import desktop, tracker, vision
 from .audio import Sound
 from .store import ffmpeg, mbps, FLAGS
 
@@ -502,7 +502,7 @@ class Live:
             if self.hold: continue                       # a tower is being taught right now, runs wait their turn
             p = os.path.join(self.pend, t[0])
             if time.time() - os.path.getmtime(p) < 3: continue
-            args = [sys.executable, "-c", "import sys; from obbytracker.live import learn_job; learn_job(*sys.argv[1:])", S.root, p, "0" if free else "3"]
+            args = desktop.host() + ["-c", "import sys; from obbytracker.live import learn_job; learn_job(*sys.argv[1:])", S.root, p, "0" if free else "3"]
             meta = None; self.route_busy = True
             try:
                 self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=IDLE, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

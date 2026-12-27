@@ -67,8 +67,11 @@ class Updates:
                         with open(p + ".new", "wb") as f: f.write(F[k])
                         try: os.replace(p + ".new", p); done.append(k)
                         except PermissionError:
-                            os.remove(p + ".new")
-                            if not k.endswith(".exe"): raise        # the little starter may be in use, and the old one works too
+                            if not k.endswith(".exe"): os.remove(p + ".new"); raise
+                            try:                         # it's running right now. Windows still lets it be moved out of the way
+                                if os.path.exists(p + ".old"): os.remove(p + ".old")
+                                os.replace(p, p + ".old"); os.replace(p + ".new", p); done.append(k)
+                            except OSError: os.path.exists(p + ".new") and os.remove(p + ".new")      # then the old one stays, it works too
                 except Exception:
                     for k in done:                       # all or nothing
                         q = os.path.join(old, *k.split("/")); p = os.path.join(HOME, *k.split("/")); shutil.copy2(q, p) if os.path.exists(q) else os.remove(p)

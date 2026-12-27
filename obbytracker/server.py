@@ -269,7 +269,7 @@ def overlay_keeper(port):
         if S.settings["overlay"] and (p is None or p.poll() is not None) and bad < 4:
             if p is not None: bad = bad + 1 if time.time() - made < 60 else 1; err = p.stderr.read()[-400:].decode(errors="replace") if p.stderr else ""; L.say("overlay stopped", p.returncode, err)
             if bad < 4:
-                made = time.time(); OV["proc"] = subprocess.Popen([sys.executable, "-c", "import sys; from obbytracker.overlay import main; main(int(sys.argv[1]), sys.argv[2])", str(port), BOOT], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                made = time.time(); OV["proc"] = subprocess.Popen(desktop.host() + ["-c", "import sys; from obbytracker.overlay import main; main(int(sys.argv[1]), sys.argv[2])", str(port), BOOT], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                  cwd=os.path.dirname(HERE), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         elif not S.settings["overlay"]:
             bad = 0
@@ -546,6 +546,10 @@ def main(root=None, port=PORT, window=True, screen=None):
             """Looks for being flung in the clips from before it could tell, while you're not playing"""
             from . import moves
             time.sleep(15)
+            with S.lock:
+                X = [f for f in S.db["fails"].values() if f.get("flung") and not f.get("flung_in")]
+                for f in X: S.was_flung(f)
+                if X: S.save()
             for f in sorted((f for f in list(S.db["fails"].values()) if f["clip"] and "flung" not in f and brain.big(f)), key=lambda f: -f["when"])[:40]:
                 while L.focused or L.child is not None: time.sleep(5)
                 p = os.path.join(S.root, "clips", f["clip"] or "-")

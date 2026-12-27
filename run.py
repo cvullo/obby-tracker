@@ -33,7 +33,7 @@ def good():
 
 def start():
     from obbytracker import desktop
-    return subprocess.Popen([sys.executable, "-c", "from obbytracker.server import main; main(window=False)"], env={**os.environ, "OBBY_RUN": desktop.CODE}, **OUT)
+    return subprocess.Popen(desktop.host() + ["-c", "from obbytracker.server import main; main(window=False)"], env={**os.environ, "OBBY_RUN": desktop.CODE}, **OUT)
 
 
 def main():

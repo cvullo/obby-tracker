@@ -25,6 +25,21 @@ def pythonw():
     p = os.path.join(os.path.dirname(sys.executable), "pythonw.exe"); return p if os.path.exists(p) else sys.executable
 
 
+HOST = None
+
+
+def host():
+    """What runs Python: Obby Tracker.exe where that works, so Task Manager shows this program's name and icon, otherwise Python itself"""
+    global HOST
+    if HOST is None:
+        HOST = [pythonw()]
+        try:
+            with open(EXE, "rb") as f: can = WIN and b"OBBYHOST1" in f.read()
+            if can and subprocess.run([EXE, "--py", "--check"], timeout=15, **QUIET).returncode == 0: HOST = [EXE, "--py"]
+        except (OSError, subprocess.SubprocessError): pass
+    return HOST if WIN else [sys.executable]
+
+
 def live():
     try:
         with net.open(URL + "api/live", timeout=3) as q: return json.load(q)
@@ -111,7 +126,7 @@ def window():
         r = signal("show", 4000)
         if r == "ok": return
         if r == "stuck": tell("doesn't answer, using Edge"); return edge() and None
-        p = subprocess.Popen([pythonw(), "-c", "from obbytracker.window import main; main()"], **{**QUIET, "creationflags": HIDE | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)})
+        p = subprocess.Popen(host() + ["-c", "from obbytracker.window import main; main()"], **{**QUIET, "creationflags": HIDE | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)})
         t = threading.Thread(target=watch, args=(p,), daemon=True); t.start(); return t
     except Exception as e: tell("could not be opened, using Edge:", repr(e)); edge()
 
@@ -187,7 +202,7 @@ def handover(root, srv, L, S, settle=20):
         with open(mark, "w") as f: f.write(want)     # one try for each version
         tidy()
         if os.path.exists(go): raise RuntimeError("can't write here")
-        L.say("handing over to the new version"); p = subprocess.Popen([pythonw(), os.path.join(HOME, "run.py"), "--takeover"], **QUIET); end = time.time() + 180
+        L.say("handing over to the new version"); p = subprocess.Popen(host() + [os.path.join(HOME, "run.py"), "--takeover"], **QUIET); end = time.time() + 180
         while not os.path.exists(ready):
             if p.poll() is not None or time.time() > end: raise RuntimeError("the new version didn't start")
             time.sleep(.3)

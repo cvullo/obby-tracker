@@ -3,12 +3,14 @@ and hands it over in small pieces. The last couple of minutes are kept in memory
 import collections, json, os, struct, subprocess, sys, threading, time, wave
 import numpy as np
 
+from . import desktop
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 HEAD = struct.Struct("<BdIBI")             # which one, time it ended, rate, channels, bytes
 
 
-def command(*a): return [sys.executable, "-c", "import sys; from obbytracker.audio import child; child(sys.argv[1:])", *a]
+def command(*a): return desktop.host() + ["-c", "import sys; from obbytracker.audio import child; child(sys.argv[1:])", *a]
 
 
 def devices():
