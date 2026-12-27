@@ -494,7 +494,7 @@ def mode_word(f):
     blue and stand out from the black line around them. What's behind it doesn't matter, not even something in the same blue."""
     global _words
     c = f.shape[1] // 2; p = f[72:112, c - 80:c + 80, :3]; q = p.astype(np.float32); blue = q[..., 0] - q[..., 2]
-    if (blue > 60).sum() < 200: return False
+    if (blue > 45).sum() < 200: return False              # "All-jumping" is a much paler blue than "Practicing"
     if _words is None:
         x = np.unpackbits(np.load(os.path.join(os.path.dirname(__file__), "words.npy"))); x = x[:len(x) // 8400 * 8400].reshape(-1, 42, 200); _words = []
         for a, b in zip(x[::2], x[1::2]):
@@ -505,7 +505,7 @@ def mode_word(f):
     for n, (h, w, ks) in enumerate(_words):
         ny, nx = H - h + 1, W - w + 1; ok = np.ones((ny, nx), bool); tot = 0
         for ink, edge, o in ks:
-            g = slice(o, o + nx + ink.shape[1] - 1); d = cv2.matchTemplate(top[:, g], edge, cv2.TM_CCORR); ok &= (d > 38) & (cv2.matchTemplate(blue[:, g], ink, cv2.TM_CCORR) > 70); tot = tot + d
+            g = slice(o, o + nx + ink.shape[1] - 1); d = cv2.matchTemplate(top[:, g], edge, cv2.TM_CCORR); ok &= (d > 38) & (cv2.matchTemplate(blue[:, g], ink, cv2.TM_CCORR) > 45); tot = tot + d
             if not ok.any(): break
         else:
             if (tot[ok] / len(ks)).max() > 65:

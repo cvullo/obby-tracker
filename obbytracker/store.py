@@ -257,11 +257,11 @@ class Store:
                 if x > best: best, bt = x, t
         return bt if best >= vision.NAME_MATCH else None
 
-    def by_view(self, feats, only=None):
+    def by_view(self, feats, only=None, share=.1):
         probe = feats[::max(1, len(feats) // 40)]
         score = {t: sum(self.route(t).locate(p)[1] >= tracker.SURE for p in probe) for t in (self.db["towers"] if only is None else only)}
         top = max(score, key=score.get, default=None)
-        return top if top and score[top] >= max(3, len(probe) * .1) else None
+        return top if top and score[top] >= max(3, len(probe) * share) else None
 
     def identify(self, fs, create=True):
         """Tower name on screen first, then the views. -> tower id, making a new tower if it's a new name"""
@@ -270,7 +270,7 @@ class Store:
             t = self.by_name(m, g)
             if t: return t
             nameless = [t for t in self.of(g) if not self.db["towers"][t]["name_mark"]]
-            t = self.by_view([f["feat"] for f in fs], nameless) if nameless else None
+            t = self.by_view([f["feat"] for f in fs], nameless, .4) if nameless else None
             if not t:
                 if not create: return None
                 t = self.new_tower("New tower", game=g)
@@ -716,7 +716,7 @@ class Store:
                 elif r["end"] == "left" and (w.strayed() or w.loose) and self.at_top(t, w.known()[-1][1]) == "no":      # fell, never got back to the route, left
                     a, q = w.last_spot(new); added.append(self.add_fail(rid, sid, t, (a, q, fs[-1]["t"], 0.0), start, r["off"], True, src if kept else None))
                 elif w.loose: added.append(self.add_fail(rid, sid, t, w.loose[0], start, r["off"], src=src if kept else None))      # the recording stops before you're back anywhere it knows
-                self.finish_run(rid, w.known())
+                self.finish_run(rid, tracker.solid(w.known()))
                 if r["end"] == "left":
                     top = self.at_top(t, w.known()[-1][1] if w.known() else 0)
                     if top == "no" and self.at_top(t, self.db["runs"][rid]["best"]) != "no": top = "maybe"

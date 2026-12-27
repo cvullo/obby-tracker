@@ -19,7 +19,7 @@ Windows may say it doesn't know the program. Press **More info**, then **Run any
 2. Before a tower can be tracked, it has to learn it. Open **Add a tower** and do the tower once in all jump mode.
 3. Mark where each floor starts. After that it tracks every run by itself.
 
-Play with the run timer visible. Guessing why you fell uses the game's key display, or the climbing keys on your keyboard if that's off.
+Play with the run timer and the tower's name under it visible. Guessing why you fell uses the game's key display, or the climbing keys on your keyboard if that's off.
 
 The **How it works** page inside the program explains everything: what the words mean, every page, practice runs and the overlay.
 

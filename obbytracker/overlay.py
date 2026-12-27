@@ -97,6 +97,7 @@ def main(port, boot):
             if not st["told"]: st["told"] = True; send("/hello", dict(screen=[r.winfo_screenwidth(), r.winfo_screenheight()], area=area(), window=bool(hwnd() or not WIN)))
         except (OSError, ValueError):
             st["miss"] += 1
+            if st["miss"] > 1: show(False)            # the tracker is gone or stuck, so what the card says may not be true any more
             if st["miss"] > 4: return r.destroy()
         r.after(120 if st["move"] else 500, tick)
     tick(); r.mainloop()

@@ -232,8 +232,10 @@ def doing():
     if L.error: return "Problem", str(L.error)[:70], "bad"
     if le:
         n = round(len(le["fs"]) / 5); mm = f"{n // 60}:{n % 60:02d}"
-        if i in ("practice", "naming", "tracking", "untaught"): return "Learning your all jump", f"{le['name']}, {mm} seen so far", "good"
-        return f"Ready to learn {le['name']}", f"{mm} seen, get back in the tower or press Done" if n else "Enter the tower in all jump mode", "mid"
+        if L.learning: return "Learning your all jump", f"{le['name']}, {mm} seen so far", "good"
+        if inf["lesson"]["full"]: return "That's all it can remember", f"{le['name']}, {mm} seen. Open Obby Tracker and press Done", "bad"
+        why = "Not while you're spectating" if i == "spectating" else "Get back in the tower, or press Done"
+        return ("Not learning right now", f"{le['name']}, {mm} seen. {why}", "bad") if n else (f"Ready to learn {le['name']}", "Enter the tower in all jump mode", "mid")
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
     if i == "practice":
         if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
@@ -303,7 +305,7 @@ def overlay_keeper(port):
 
 def leave():
     """Quit was pressed: save what's going on, then stop"""
-    time.sleep(.3); L.stop = True; desktop.close(); time.sleep(1.5)
+    time.sleep(.3); L.stop = True; desktop.close(); time.sleep(1.5); L.lesson_keep(True)
     with S.lock: S.save(); os._exit(0)
 
 
@@ -320,7 +322,7 @@ def post(path, b):
             if b.get("tower") and b["tower"] not in db["towers"]: raise ValueError("Unknown tower.")
             if not b.get("tower") and not str(b.get("name") or "").strip(): raise ValueError("Give the new tower a name first.")
             return L.lesson_start(b.get("tower") or None, {k: b.get(k) for k in ("name", "difficulty", "floors")})
-        if do == "cancel": L.lesson = None; return
+        if do == "cancel": return L.lesson_cancel()
         if do == "done":
             if job["busy"]: raise ValueError("Still working on something else. Try again in a moment.")
             x = L.lesson_stop(); return teach(dict(x["fresh"] or {}, tower=x["tid"]), x["fs"])

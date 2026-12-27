@@ -115,6 +115,7 @@ class Feed:
         with self.lock: self.users -= 1; self.tidy()
 
 
+FULL = 27000            # pictures of an all jump: 90 minutes at most
 REACT = 8.0             # how long after a fail a reaction still belongs to it
 
 class Live:
@@ -123,6 +124,7 @@ class Live:
         self.status, self.error, self.focused = "starting", None, False; self.keys = None; self.watch = 0; self.back = False; self.B = None
         self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(scale=store.db.get("ui", 1)); self.stop = False
         self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
+        self.school = os.path.join(store.root, "lesson"); self.saving = threading.Lock()
         self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
         self.logf = os.path.join(store.root, "live_log.txt")
         if os.path.exists(self.logf) and os.path.getsize(self.logf) > 400000: os.replace(self.logf, self.logf + ".old")
@@ -133,7 +135,7 @@ class Live:
         except OSError: pass
 
     def clear(self):
-        self.run = None; self.lobby = 0; self.tid = None; self.fs = []; self.fo = None; self.last = None; self.fed = 0; self.pos = None; self.timer = None; self.unknown = None; self.rest = None
+        self.run = None; self.lobby = 0; self.tid = None; self.fs = []; self.fo = None; self.last = None; self.fed = 0; self.pos = None; self.timer = None; self.unknown = None; self.rest = None; self.sight = 0
 
     def begin(self):
         if self.finder is None:
@@ -142,6 +144,8 @@ class Live:
         if WIN: self.keys = keys.Keys(lambda: self.focused and self.S.settings["guess"] and self.S.settings["keys"] != "screen")
         for x in os.listdir(self.pend):              # left over from being closed halfway
             if x.endswith(".ts") and not os.path.exists(os.path.join(self.pend, x + ".json")): os.remove(os.path.join(self.pend, x))
+        try: self.lesson_back()
+        except Exception as e: self.say("couldn't pick the lesson up again", repr(e))
         for f in (self.main, self.after): threading.Thread(target=self.guard, args=(f,), daemon=True).start()
 
     def guard(self, f):
@@ -155,7 +159,12 @@ class Live:
         return dict(sound=self.sound.level if self.sound.p else None, status=self.status, error=self.error, focused=self.focused, tower=self.tid, name=t["name"] if t else self.unknown or None, timer=self.timer,
                     afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None, prun=self.prun(), untracked=self.untracked(), tower_p=p["tower"] if p else None,
                     floor=self.S.floor(t, self.pos) if t and self.pos is not None else None, pos=self.pos, learning=self.child is not None, waiting_runs=len(self.todo()) if self.child is None else 0,
-                    lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.status in ("practice", "naming", "tracking", "untaught"), name=self.lesson["name"]) if self.lesson else None)
+                    lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.learning, full=len(self.lesson["fs"]) >= FULL, name=self.lesson["name"]) if self.lesson else None)
+
+    @property
+    def learning(self):
+        """Is it really seeing the all jump it's being taught right now?"""
+        return bool(self.lesson) and self.status == "practice" and len(self.lesson["fs"]) < FULL and time.time() - self.lesson.get("seen", 0) < 10
 
     @property
     def away(self): return self.win is not None and not self.win["focused"]
@@ -175,7 +184,7 @@ class Live:
         if not R: return
         R["length"] = n
         if self.fo and time.time() - self.run.get("drawn", 0) > 15:                                 # the graph grows while you play
-            K = self.fo.known(); line = [[round(t - R["t0"], 1), round(q, 1)] for t, q in K[::max(3, len(K) // 250)]]; self.run["drawn"] = time.time()
+            K = tracker.solid(self.fo.known()); line = [[round(t - R["t0"], 1), round(q, 1)] for t, q in K[::max(3, len(K) // 250)]]; self.run["drawn"] = time.time()
             if len(line) > 2:
                 old, best = self.run.get("before", ([], 0))
                 with self.S.lock: R["line"] = [x for x in old if x[0] < line[0][0]] + line; R["best"] = round(max(best, max(q for _, q in K)), 1); self.S.save()
@@ -271,10 +280,13 @@ class Live:
         return True
 
     def view(self, t, f):
-        if self.watching(t, f): return
+        if self.watching(t, f): self.lesson_keep(); return
         f["t"] = t; v = f["timer"]; on = self.mode.step(f.get("blue")); was = self.tid
         self.practicing(t, f, was) if on or self.prac else None
-        if on:                # practice or all jump mode: never counts, whatever happens in it
+        if isinstance(v, float) or on: self.sight = t
+        # practice or all jump mode never counts, whatever happens in it. Neither does anything while it's being taught a tower, also when the words can't be read.
+        # A timer that can't be read for a moment doesn't stop a lesson, the lobby and anything longer do
+        if on or self.lesson and (isinstance(v, float) or v is None and t - self.sight < 4):
             if self.run:
                 if self.run.get("id"):
                     del self.fs[max(0, len(self.fs) - 4):]; self.say("practice or all jump mode, run ended")
@@ -282,7 +294,7 @@ class Live:
                     self.finish("practice")
                 self.clear()
             self.status = "practice"; self.timer = None; self.lesson_add(f); return
-        if isinstance(v, float): self.lesson_add(f)
+        self.lesson_keep()
         if isinstance(v, float):
             if self.run and self.last and v < self.last[1] - 1: self.finish("left" if self.lobby >= 6 else "reset")      # a death only flashes 00:00.00, being back in the lobby stays
             if self.run and self.back and abs(t - v - self.run["off"]) > 3: self.finish("reset")      # another run by now, it began while you were spectating
@@ -417,6 +429,7 @@ class Live:
             self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
 
     def name(self):
+        """Only the name on screen says which tower this is. Towers can look alike, so the views alone are never enough"""
         S = self.S; t = None; g = S.game(self.fs[-60:]); w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
         with S.lock:
             if moved > 22: t = S.by_name(w, g)                  # a tower we know: a few seconds is enough
@@ -425,7 +438,6 @@ class Live:
             if t is None and m is not None:
                 t = S.identify(self.fs[-300:], False)
                 if t is None and self.unknown is None: self.unknown = ""; self.say("in a tower that has no data")
-            if t is None and m is None and len(self.fs) in (100, 200, 300, 400): t = S.by_view([x["feat"] for x in self.fs[-100:]], S.of(g))
             if t is None and self.unknown is None and len(self.fs) >= 290: self.unknown = ""
             if t is None: return
             if not S.ready(t): self.unknown = S.db["towers"][t]["name"]; return
@@ -475,7 +487,7 @@ class Live:
         S = self.S; rid = self.run["id"]
         with S.lock:
             R = S.db["runs"][rid]; self.rest.t = min(self.rest.t, self.last[0]); self.tally(); R["length"] = round(self.last[0] - self.run["off"], 2); R["end"] = end
-            S.db["sessions"][R["session"]]["end"] = self.last[0]; S.finish_run(rid, self.fo.known())
+            S.db["sessions"][R["session"]]["end"] = self.last[0]; S.finish_run(rid, tracker.solid(self.fo.known()))
             line, best = self.run.get("before", ([], 0)); R["line"] = [x for x in line if not R["line"] or x[0] < R["line"][0][0]] + R["line"]; R["best"] = max(best, R["best"]); S.save()
 
     def fail(self, x, ended=False):
@@ -619,23 +631,65 @@ class Live:
 
     # -- learning from finished runs, in a separate lowest-priority program
     # -- teaching it a tower by playing through it in all jump or practice mode
-    def lesson_start(self, tid, fresh): self.lesson = dict(tid=tid, fresh=fresh, fs=[], at=0.0, name=self.S.db["towers"][tid]["name"] if tid else str((fresh or {}).get("name") or "a new tower")); self.say("lesson started", self.lesson["name"])
+    def lesson_start(self, tid, fresh): self.lesson = dict(tid=tid, fresh=fresh, fs=[], at=0.0, name=self.S.db["towers"][tid]["name"] if tid else str((fresh or {}).get("name") or "a new tower")); self.lesson_wipe(); self.say("lesson started", self.lesson["name"])
 
     def lesson_add(self, f):
         L = self.lesson
-        if not L or len(L["fs"]) >= 27000: return        # 90 minutes at most
+        if not L or len(L["fs"]) >= FULL: return
+        L["seen"] = time.time()
         if L["fs"] and not f.get("go") and float(L["fs"][-1]["feat"].thumb @ f["feat"].thumb) > .995: return
         L["at"] += 1 / FPS; L["fs"].append(dict(t=L["at"], timer=None, game=vision.game(), feat=f["feat"], go=f.get("go"), jpg=f["jpg"], strip=f["strip"] if len(L["fs"]) < 600 else None))
+        if len(L["fs"]) - L.get("kept", 0) >= 20 * FPS: self.lesson_keep()
+
+    def lesson_wipe(self): shutil.rmtree(self.school, ignore_errors=True)
+
+    def lesson_keep(self, now=False):
+        """Puts what it saw since the last time on disk, so closing the program halfway doesn't lose the all jump"""
+        L = self.lesson; a = L.get("kept", 0) if L else 0; n = len(L["fs"]) if L else 0
+        if n - a < (1 if now else 5 * FPS): return
+        L["kept"] = n; part = L["fs"][a:n]; m = dict(tid=L["tid"], fresh=L["fresh"], name=L["name"], game=part[-1]["game"])
+        def go():
+            with self.saving:
+                if self.lesson is not L: return                 # it's over by now
+                try:
+                    os.makedirs(self.school, exist_ok=True); p = os.path.join(self.school, f"{a:06d}.npz")
+                    K = {str(i): x["strip"] for i, x in enumerate(part) if x["strip"] is not None}
+                    if K: np.savez(p + ".strips", **K)
+                    tracker.save_run(p, part, m)
+                except OSError as e: self.say("all jump not saved", e)
+        go() if now else threading.Thread(target=go, daemon=True).start()
+
+    def lesson_back(self):
+        """The program was closed during an all jump: carry on where it was"""
+        P = sorted(x for x in os.listdir(self.school) if len(x) == 10 and x.endswith(".npz")) if os.path.isdir(self.school) else []; fs = []; m = None
+        for x in P:
+            p = os.path.join(self.school, x)
+            try: part, m = tracker.load_run(p)
+            except Exception as e: self.say("part of the all jump is unreadable", x, repr(e)); continue
+            K = {}
+            if os.path.exists(p + ".strips.npz"):
+                with np.load(p + ".strips.npz") as z: K = {int(k): z[k] for k in z.files}
+            fs += [dict(t=f["t"], timer=None, game=m["game"], feat=f["feat"], go=f["go"], jpg=f["jpg"], strip=K.get(i)) for i, f in enumerate(part)]
+        if not fs or m["tid"] and m["tid"] not in self.S.db["towers"]: return self.lesson_wipe()
+        self.lesson = dict(tid=m["tid"], fresh=m["fresh"], fs=fs, at=fs[-1]["t"], name=m["name"], kept=len(fs)); self.say("lesson carried on", m["name"], round(len(fs) / FPS), "s")
+
+    def lesson_cancel(self):
+        L, self.lesson = self.lesson, None
+        if L: self.say("lesson cancelled", L["name"], round(len(L["fs"]) / FPS), "s")
+        with self.saving: self.lesson_wipe()
 
     def lesson_stop(self):
-        L, self.lesson = self.lesson, None
+        L = self.lesson
         if not L: raise ValueError("Teaching wasn't on.")
         if len(L["fs"]) < 100: raise ValueError("It didn't see you in a tower for long enough, so there's nothing to learn yet.")
+        self.lesson = None
         self.say("lesson over", len(L["fs"])); d = os.path.join(self.S.root, "recent"); os.makedirs(d, exist_ok=True)       # kept, so nothing has to be climbed again if learning goes wrong
         for x in sorted(x for x in os.listdir(d) if x.startswith("lesson_")): os.remove(os.path.join(d, x))
-        tracker.save_run(os.path.join(d, f"lesson_{int(time.time())}.npz"), L["fs"], dict(tid=L["tid"], fresh=L["fresh"])); return L
+        tracker.save_run(os.path.join(d, f"lesson_{int(time.time())}.npz"), L["fs"], dict(tid=L["tid"], fresh=L["fresh"]))
+        with self.saving: self.lesson_wipe()
+        return L
 
-    def todo(self): return sorted(x for x in os.listdir(self.pend) if x.endswith(".npz") and ".tmp" not in x)
+    def todo(self): return sorted(x for x in os.listdir(self.pend) if x.endswith(".npz") and ".tmp" not in x and not x.endswith(keys.EXT))
 
     def after(self):
         """Waits until you're not playing. On a PC with cores to spare it also works slowly in the background."""
@@ -705,4 +759,4 @@ def learn_job(root, path, rest):
     db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); w = tracker.Follow([n["at"] for n in db["towers"].get(m["tid"], {}).get("nets", [])])
     for f in fs: w.step(f["t"], f["feat"], r, f.get("go"), f.get("idle")); pause()
     g, r.guide = r.guide, tracker.Views(); r.save(os.path.join(root, "routes", m["tid"] + ".new.npz"))
-    print(json.dumps(dict(m, fails=[list(map(float, x)) for x in tracker.trust(w.fails(True), had)], known=[list(map(float, x)) for x in w.known()])))
+    print(json.dumps(dict(m, fails=[list(map(float, x)) for x in tracker.trust(w.fails(True), had)], known=[list(map(float, x)) for x in tracker.solid(w.known())])))

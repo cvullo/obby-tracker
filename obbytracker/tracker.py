@@ -12,6 +12,7 @@ STILL, FALL = .97, 3.0  # views this alike mean you're standing still; how long 
 REDO_S = 3.4            # seconds before you're back where you were. Netted jumps cost less than this
 SURE = 22               # matching details needed to trust a match when learning
 PER_BIN = 3             # views remembered per half second of route
+PLAYED = 8, 3.0         # places and seconds of climbing it has to recognize before a fall can be a fail
 AFK = 10.0              # doing nothing for longer than this isn't playing
 LOST = 6.0              # on ground it knows, nothing looks strange for this long unless you fell
 OFF_MAX = 600           # views remembered of places you only get to by falling
@@ -416,6 +417,19 @@ def trust(fails, had):
 
 
 # ---- following a run ----------------------------------------------------
+def solid(K):
+    """[(t, position)] without the bits that turn up out of nowhere: being somewhere you didn't climb to only counts after a few seconds of climbing there"""
+    out = []; i = 0; n = len(K)
+    while i < n:
+        j = i + 1
+        while j < n and K[j][0] - K[j - 1][0] <= 10 and -SMALL < K[j][1] - K[j - 1][1] <= 3 + 2 * (K[j][0] - K[j - 1][0]): j += 1
+        t, q = K[i]; b = out[-1] if out else None
+        climbed = q < 6 or b and (q <= b[1] + 3 or t - b[0] <= 30 and q - b[1] <= 3 + 2 * (t - b[0]))
+        if climbed or j - i >= PLAYED[0] and K[j - 1][0] - t >= PLAYED[1]: out += K[i:j]
+        i = j
+    return out
+
+
 class Follow:
     """Feed it views one at a time (live or from a recording). It says where you are and when you lost ground."""
 
@@ -492,6 +506,7 @@ class Follow:
         self.fails(); top = self.cur if self.cur and self.cur[1] >= p and a - self.cur[0] < 4 else (a, p)
         if self.told and abs(self.told[-1][0] - top[0]) < 1.5: return
         i = max(0, bisect.bisect_right(self.starts, p + 1) - 1) if self.starts else 0; to = self.starts[low] if low is not None else self.starts[i] if self.starts and p - self.starts[i] >= BIG else 0.0
+        if not self.played(*top): return
         f = (top[0], top[1], min(t, a + 2.5), float(to)); self.loose = (f, low is not None); self.told.append(f); self.fast.append(f)
 
     def settle(self):
@@ -581,12 +596,18 @@ class Follow:
                 if back is None and not over and self.now - cur[0] < REDO_S + .5: break
                 if back is not None and back - cur[0] < REDO_S: continue
             if any(lo <= low and cur[1] <= hi for lo, hi in self.nets): cur = (t, q); continue
+            if not self.played(*cur, self.keep[max(0, self.base + a - 150):] + new[fixed:]): cur = (t, q); continue
             # landed on new ground and then dropped further without climbing: that's still the same fall
             if out and out[-1][3] > self.sure_to and cur[0] >= out[-1][2] and cur[1] - out[-1][3] < 3: out[-1] = out[-1][:2] + (t, low)
             else: out.append((cur[0], cur[1], t, low))
             cur = (t, q)
         self.base += self.at; self.at = 0
         self.cur = cur; return out
+
+    def played(self, t, q, K=None):
+        """Did it see you climb up to there? A few views that happen to look alike aren't a climb"""
+        k = [a for a, p in (self.known(150) if K is None else K) if t - 20 < a <= t + .05 and q - 25 <= p <= q + 1]
+        return len(k) >= PLAYED[0] and k[-1] - k[0] >= PLAYED[1]
 
     def new_fails(self):
         if self.loose: self.settle()
@@ -600,9 +621,9 @@ class Follow:
 
     def last_spot(self, route):
         """Where you were when the run ended."""
-        self.fails(True, 900); k = self.known(900)
+        self.fails(True, 900); k = solid(self.known(900))
         if not k: return self.now, 0.0
-        t, q = self.cur if self.cur else k[-1]
+        t, q = self.cur if self.cur and any(abs(x - self.cur[0]) < .01 for x, _ in k) else k[-1]
         blind = self.now - k[-1][0]
         if q >= k[-1][1] - .1 and q > route.length - 4 and blind > 3 and self.edge and self.lost is None:   # above anything known
             q = max([q] + [u for a, _, u in self.hold if a <= self.now - 2.5]); t = self.now - 2.5
