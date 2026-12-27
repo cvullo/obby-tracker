@@ -86,6 +86,7 @@ class Store:
         if os.path.exists(self.path):
             with open(self.path, encoding="utf8") as f:
                 self.db.update(json.load(f))
+        self.db.setdefault("practice", {})           # time in practice or all jump mode: {id: dict(id, tower or None, name, session, start, length, idle, afk)}
         self.routes = {}; self.version = 0
         for f in self.db["fails"].values():          # data from the first version
             if "reasons" not in f: f["reasons"] = [f.pop("reason")] if f.get("reason") else []
@@ -99,6 +100,7 @@ class Store:
             for k in ("runs", "fails"):
                 for i, x in fix.get(k, {}).items():
                     if i in self.db[k]: self.db[k][i].update(x)
+            for i, x in fix.get("practice", {}).items(): self.db["practice"].setdefault(i, x)
             self.save(); os.replace(p, p + ".done")
         self.join_pieces()
         for f in self.db["fails"].values(): f.setdefault("same_drop", False)
@@ -177,6 +179,11 @@ class Store:
     def pct(self, tid, pos):
         """-> how far through the tower this is, 0 to 99.9, or None while it isn't known where the top is"""
         return self.share(pos, self.tops().get(tid))
+
+    def practice(self):
+        """Practice and all jump time with the tower it was in. While you're teaching a tower it only has a name, until it's learned"""
+        T = {re.sub(r"\W", "", t["name"]).lower(): i for i, t in self.db["towers"].items()}
+        return [{**p, "tower": p["tower"] if p["tower"] in self.db["towers"] else T.get(re.sub(r"\W", "", p.get("name") or "").lower())} for p in self.db["practice"].values()]
 
     @staticmethod
     def playtime(runs):

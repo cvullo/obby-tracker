@@ -173,7 +173,7 @@ def state():
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
             tw[tid].pop("ok_drops"); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
-        return dict(towers=tw, update=U.info(), flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
+        return dict(towers=tw, update=U.info(), practice=S.practice(), flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
                     reasons=REASONS, usage=S.usage_soon(), job=job, badges=B.info(), scenes={k: int(os.path.getmtime(v)) for k, v in scenes().items()}, own=list(scenes(True)), wiki=list(scenes(False)), version=S.version + B.version + (U.new or {}).get("build", 0))
 
 
@@ -228,14 +228,16 @@ def latest():
 
 def doing():
     """What the tracker is up to when there's more to say than your latest fail. -> (title, line under it, color) or None"""
-    i = L.status; le = L.lesson; idle = L.info()["idle"] if L.run else False; name = lambda: S.db["towers"][L.tid]["name"]
+    i = L.status; le = L.lesson; inf = L.info(); idle = inf["idle"] if L.run or L.prac else False; name = lambda: S.db["towers"][L.tid]["name"]
     if L.error: return "Problem", str(L.error)[:70], "bad"
     if le:
         n = round(len(le["fs"]) / 5); mm = f"{n // 60}:{n % 60:02d}"
         if i in ("practice", "naming", "tracking", "untaught"): return "Learning your all jump", f"{le['name']}, {mm} seen so far", "good"
         return f"Ready to learn {le['name']}", f"{mm} seen, get back in the tower or press Done" if n else "Enter the tower in all jump mode", "mid"
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
-    if i == "practice": return "Not counting this", "Practice or all jump mode", "mid"
+    if i == "practice":
+        if idle: return "AFK", "Move to carry on, this isn't counted as playtime", "dim"
+        n = inf["practice"] or 0; return "Practice or all jump", f"Fails don't count, your time does: {n // 60}:{n % 60:02d}", "mid"
     if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts by itself when you enter one", "dim"
     if i == "naming": return "New run", "Working out which tower this is", "mid"
     if i == "untaught": return L.unknown or "Unknown tower", "Not tracked, it has no data yet", "bad"

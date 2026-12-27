@@ -122,7 +122,7 @@ class Live:
         self.S, self.finder = store, finder
         self.status, self.error, self.focused = "starting", None, False; self.B = None
         self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(); self.stop = False
-        self.clips = []; self.wary = {}; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
+        self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
         self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
         self.logf = os.path.join(store.root, "live_log.txt")
         if os.path.exists(self.logf) and os.path.getsize(self.logf) > 400000: os.replace(self.logf, self.logf + ".old")
@@ -150,9 +150,9 @@ class Live:
                 traceback.print_exc(); self.say("problem", traceback.format_exc()); self.error = f"{type(e).__name__}: {e}"; time.sleep(3)
 
     def info(self):
-        t = self.S.db["towers"].get(self.tid) if self.tid else None
+        p = self.prac; t = self.S.db["towers"].get(self.tid or p and p["tower"]) if self.tid or p else None; k = (0, p["rest"].all(p["last"]) and tracker.spans(p["rest"].all(p["last"]), p["start"], p["last"] - p["start"])[1] or 0, 0, p["last"] - p["rest"].last > tracker.AFK) if p else self.afk(time.time() if self.away else None)
         return dict(sound=self.sound.level if self.sound.p else None, status=self.status, error=self.error, focused=self.focused, tower=self.tid, name=t["name"] if t else self.unknown or None, timer=self.timer,
-                    afk=(k := self.afk(time.time() if self.away else None))[1], idle=k[3],
+                    afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None,
                     floor=self.S.floor(t, self.pos) if t and self.pos is not None else None, pos=self.pos, learning=self.child is not None, waiting_runs=len(self.todo()) if self.child is None else 0,
                     lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.status in ("practice", "naming", "tracking", "untaught"), name=self.lesson["name"]) if self.lesson else None)
 
@@ -201,11 +201,13 @@ class Live:
                 now = time.time()
                 if now >= check:
                     check = now + 1; self.win = self.finder.find() if S.settings["live"] else None; self.focused = bool(self.win and self.win["focused"])
+                    if self.prac and self.away and now - self.prac["last"] > 2 and self.mode.on: self.practicing(now, None)      # minimized: no pictures, the time goes on
                     if self.rest and self.away: self.rest.away(now); self.tally(now)      # counts on without pictures, as when minimized
                     s = S.settings; cfg = (s["clip_res"] if self.bad["small"] < 4 else 1080, s["clip_fps"], mbps(s), int((s["clip_before"] + s["clip_after"] + 50) / SEG) + 2)
                     if WIN: self.sound.tend(dict(pc=s["snd_pc"], mic=s["snd_mic"]) if self.win and self.encoder or now < self.peek else None)
                     if not self.win:
                         if self.run and (not S.settings["live"] or self.last and now - self.last[0] > 8): self.finish("left" if S.settings["live"] else "cut")
+                        self.practice_over(); self.mode = vision.Mode()
                         self.shut()
                         self.status = "closed" if S.settings["live"] else "off"
                     elif self.feed and (self.feed.dead or (not self.win["minimized"] and self.win["w"] > 300 and (self.feed.size != (self.win["id"], self.win["w"], self.win["h"]) or not self.clips and self.cfg != cfg))):
@@ -226,7 +228,7 @@ class Live:
                 self.view(x[0], f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
                 if len(self.cost) == 300: c = sorted(self.cost); self.say(f"cost per picture: usual {c[150]*1000:.0f} ms, worst {c[-1]*1000:.0f} ms, skipped {self.feed.lost}"); self.cost.clear()
         finally:
-            self.sound.close()
+            self.practice_over(); self.sound.close()
             self.shut()
 
     def shut(self):
@@ -247,8 +249,9 @@ class Live:
 
     # -- following
     def view(self, t, f):
-        f["t"] = t; v = f["timer"]
-        if self.mode.step(f.get("blue")):                # practice or all jump mode: never counts, whatever happens in it
+        f["t"] = t; v = f["timer"]; on = self.mode.step(f.get("blue")); was = self.tid
+        self.practicing(t, f, was) if on or self.prac else None
+        if on:                # practice or all jump mode: never counts, whatever happens in it
             if self.run:
                 if self.run.get("id"):
                     del self.fs[max(0, len(self.fs) - 4):]; self.say("practice or all jump mode, run ended")
@@ -271,6 +274,40 @@ class Live:
         if self.tid is None and len(self.fs) > 300: del self.fs[:100]       # standing around before the name could be read
         if self.tid is None and len(self.fs) >= 20 and len(self.fs) % 10 == 0: self.name()
         if self.tid: self.follow()
+
+    def practicing(self, t, f, tid=None):
+        """Practice and all jump don't count as runs, but the time spent in them does, AFK apart like anywhere else.
+        f: the picture, None when there isn't one (minimized), or when it's over"""
+        p = self.prac; on = self.mode.on
+        if p and not on:                                 # the words can be hidden for a moment
+            if t - p["last"] > 10 or f is None: self.practice_over()
+            return
+        if not p:
+            le = self.lesson; p = self.prac = dict(id=uuid.uuid4().hex[:8], start=t, last=t, rest=tracker.Idle(t), tower=le["tid"] if le else tid, name=le["name"] if le else None, strips=[], sure=bool(le), saved=0.0, session=self.sid)
+        p["last"] = t; p["n"] = p.get("n", 0) + 1
+        if f is None: p["rest"].away(t)
+        else:
+            p["rest"].step(t, f["feat"], f.get("go"), self.away)
+            if f["strip"] is not None and not self.lesson:
+                p["strips"] = p["strips"][-19:] + [f["strip"]]
+                if len(p["strips"]) == 20 and p["n"] % (100 if p["sure"] else 10) == 0:
+                    w, moved = vision.name_mark(p["strips"])
+                    with self.S.lock: x = self.S.by_name(w) if moved > 22 else None
+                    if x and p["sure"] and x != p["tower"]: self.practice_over(); return self.practicing(t, f, x)     # another tower
+                    if x: p["tower"], p["sure"] = x, True
+        if t - p["saved"] > 15 and t - p["start"] > 5: p["saved"] = t; self.practice_save()
+
+    def practice_save(self):
+        p = self.prac; S = self.S
+        if not p["tower"] and not p["name"] or p["last"] - p["start"] < 5: return
+        n = round(p["last"] - p["start"], 1); idle, afk = tracker.spans(p["rest"].all(p["last"]), p["start"], n)
+        with S.lock:
+            s = S.db["sessions"].get(p["session"]); new = p["id"] not in S.db["practice"]
+            S.db["practice"][p["id"]] = dict(id=p["id"], tower=p["tower"], name=p["name"], session=p["session"] if s and s["tower"] == p["tower"] else None, start=round(p["start"], 1), length=n, idle=idle, afk=min(afk, n)); S.save()
+        if new: self.say("practice or all jump time", p["id"], p["tower"] or p["name"])
+
+    def practice_over(self):
+        if self.prac: self.practice_save(); self.say("practice or all jump over", round(self.prac["last"] - self.prac["start"]), "s"); self.prac = None
 
     def name(self):
         S = self.S; t = None; w, moved = vision.name_mark([x["strip"] for x in self.fs[-20:]])
