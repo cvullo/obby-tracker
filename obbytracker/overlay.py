@@ -17,8 +17,12 @@ def main(port, boot):
         except Exception: pass
         u.GetParent.restype = w.HWND; u.GetParent.argtypes = [w.HWND]; u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
         u.SetWindowPos.argtypes = [w.HWND, w.HWND] + [ctypes.c_int] * 4 + [w.UINT]; u.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]; u.SetWindowLongW.argtypes = [w.HWND, ctypes.c_int, w.LONG]
+    fonts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")          # the game's own lettering, only for this window
+    if WIN:
+        for x in ("ubuntu.ttf", "ubuntub.ttf"): ctypes.windll.gdi32.AddFontResourceExW(ctypes.c_wchar_p(os.path.join(fonts, x)), 0x10, 0)
     r = tk.Tk(); r.withdraw(); r.title("Obby Tracker overlay"); r.overrideredirect(True); r.configure(bg=BG0); r.attributes("-topmost", True)
     c = tk.Canvas(r, bg=BG0, highlightthickness=0, bd=0); c.pack()
+    from tkinter import font as tkf; face = "Ubuntu" if "Ubuntu" in tkf.families(r) else None
     st = dict(sig=None, shown=False, move=None, miss=0, drag=None, hwnd=None, told=False)
 
     def send(path, b):
@@ -52,7 +56,7 @@ def main(port, boot):
 
     def draw(j):
         k = {"s": .85, "m": 1.0, "l": 1.3}.get(j["size"], 1.0) * (max(1.0, r.winfo_screenheight() / 1080)); px = lambda v: int(round(v * k)); f = j["fail"]
-        font = lambda n, b=False, num=False: ("Bahnschrift" if num else "Segoe UI", -px(n), "bold" if b else "normal")
+        font = lambda n, b=False, num=False: (face or ("Bahnschrift" if num else "Segoe UI"), -px(n), "bold" if b else "normal")
         BG, LINE, INK, DIM = j.get("look") or (BG0, LINE0, INK0, DIM0); edge = 4 if j.get("look") else 1; r.configure(bg=BG); c.configure(bg=BG)
         c.delete("all"); x = px(14); W = px(120)
         def text(x, y, t, col, fo, a="nw"):

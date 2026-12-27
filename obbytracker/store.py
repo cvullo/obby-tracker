@@ -7,7 +7,7 @@ REASONS = ["Turned too early", "Turned too late", "Wrong angle", "Jumped too ear
            "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Client object", "Flung", "Misc", "Can't explain it"]
 DEFAULTS = dict(folder=os.path.join(os.path.expanduser("~"), "Videos"), clip_min=30, clip_before=5, clip_after=3, limit_gb=5.0,
                 clip_res=1080, clip_fps=30, clip_q="medium", snd_pc="default", snd_mic="off", vol_pc=100, vol_mic=100, guess=True, keys="auto",
-                live=True, roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
+                live=True, roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", title_font="ubuntu", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
 FORMAT = 2
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "towers.json"), encoding="utf8") as _f: TOWERS = json.load(_f)["towers"]
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)

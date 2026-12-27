@@ -11,6 +11,7 @@ job = dict(busy=False, name="", progress=0, msg="", error=None, done=0, last=Non
 S: Store = None
 L: Live = None
 B: badges.Badges = None
+FONTS = {"/font/" + x.split(".")[0]: x for x in ("ubuntu.ttf", "ubuntub.ttf", "fredoka.woff2", "luckiest.woff2", "comic.woff2")}
 BOOT = uuid.uuid4().hex[:8]
 PORT = 8765
 
@@ -216,10 +217,10 @@ def latest():
             q = [min(1, (v + .004) * 1.08) for v in q] if max(q) < .97 else [v + (1 - v) * .05 for v in q]
         lost = round(f["pos"] - f["to"]); top = tops().get(f["tower"]); pc = lambda k, v: f[k] if f.get(k) is not None else min(99.9, max(0, v) / top * 100) if top else None
         up, to = pc("pct", f["pos"]), pc("to_pct", f["to"]); down = f["floor_to"] < f["floor"]; much = None if up is None or to is None else percent(max(.05, up - to))
-        what = f"Run over at {mm(f['timer'])}" if f["ended"] else (f"Fell {much} to floor {f['floor_to']}" if down else f"Fell {much}, same floor") if much else f"Fell to floor {f['floor_to']}, lost {lost}s" if down else f"Fell {lost}s, same floor"
+        gone = much or f"{lost}s"; what = f"Lost the run at {mm(f['timer'])}" if f["ended"] else f"Dropped to floor {f['floor_to']}, lost {gone}" if down else f"Lost {gone}"
         k = f["spot_at"]
-        if k > 1: what += f", {k}{'th' if k % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')} fail here"
-        why = ", ".join(f["reasons"]) or (("Rough guess: " if f.get("rough") else "Probably: " if f["guess"][0][1] >= .5 else "Maybe: ") + f["guess"][0][0] if f.get("guess") else "")
+        if k > 1: what += f", {k}{'th' if k % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')} time here"
+        why = ", ".join(f["reasons"]) or (("Maybe " if f.get("rough") or f["guess"][0][1] < .5 else "Probably ") + f["guess"][0][0].lower() if f.get("guess") else "")
         hx = lambda v: "#%02x%02x%02x" % tuple(v)
         out = dict(w=f["weight"], col=hx(c), ink="#17130a" if c[0] * .3 + c[1] * .59 + c[2] * .11 > 125 else "#ffffff", floor=f"Floor {f['floor']}", fcol=hx([round(v * 255) for v in q]),
                    spot=(f", {percent(up)}" if up is not None else "" if f["spot_name"] else f", {mm(f['pos'])} up") + (f"  {f['spot_name']}" if f["spot_name"] else ""), what=what, why=why, fluke=f"Fluke: {f['fluke']['a']} to {f['fluke']['b']}".replace("floor ", "") if f.get("fluke") else "")
@@ -238,7 +239,7 @@ def doing():
         return ("Not learning right now", f"{le['name']}, {mm} seen. {why}", "bad") if n else (f"Ready to learn {le['name']}", "Enter the tower in all jump mode", "mid")
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
     if i == "practice":
-        if idle: return "AFK", "Not counted as playtime", "dim"
+        if idle: return "AFK", "The clock's paused until you move", "dim"
         r = inf["prun"]
         if r:
             t = L.prac and L.prac["tower"]; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
@@ -250,13 +251,13 @@ def doing():
         if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "No data for this tower yet", "bad"
         t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
     if i == "spectating": return "Spectating", "Nothing counts while you watch", "dim"
-    if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Tracking starts when you enter one", "dim"
-    if i == "naming": return "New run", "Working out which tower this is", "mid"
+    if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Go climb something", "dim"
+    if i == "naming": return "New run", "Reading the tower's name", "mid"
     if i == "untaught": return L.unknown or "Unknown tower", "No data for this tower yet", "bad"
     if i == "starting": return "Starting", "Getting a picture of Roblox", "dim"
     if i == "tracking" and L.tid in S.db["towers"]:
-        if idle: return "AFK", "Not counted as playtime", "dim"
-        if latest() is None: return "Tracking " + name(), "No fails yet", "good"
+        if idle: return "AFK", "The clock's paused until you move", "dim"
+        if latest() is None: return "Tracking " + name(), "No fails yet. Don't choke", "good"
 
 
 def nth(k): return f"{k}{'th' if k % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')}"
@@ -431,6 +432,7 @@ def post(path, b):
                 elif k == "react_db": db["settings"][k] = min(0, max(-60, float(v)))
                 elif k in ("ov_x", "ov_y"): db["settings"][k] = None if v is None else int(v)
                 elif k == "theme": db["settings"][k] = re.sub(r"\W", "", str(v))[:20]
+                elif k == "title_font": db["settings"][k] = v if "/font/" + str(v) in FONTS else "ubuntu"
                 elif k in ("snd_pc", "snd_mic"): db["settings"][k] = str(v)[:200]
                 elif k == "keys": db["settings"][k] = v if v in ("auto", "screen", "keyboard") else "auto"
                 elif k == "clip_q": db["settings"][k] = v if v in QUALITY else "medium"
@@ -472,8 +474,8 @@ class H(BaseHTTPRequestHandler):
             if m and m[1] in scenes():
                 with open(scenes()[m[1]], "rb") as f: return self.send(200, f.read(), "image/jpeg", [("Cache-Control", "max-age=864000")])
             if p == "/api/tea": return self.send(200, badges.GAME)
-            if p == "/font":
-                with open(os.path.join(HERE, "scenes", "title.woff2"), "rb") as f: return self.send(200, f.read(), "font/woff2", [("Cache-Control", "max-age=864000")])
+            if p in FONTS:
+                with open(os.path.join(HERE, "fonts", FONTS[p]), "rb") as f: return self.send(200, f.read(), "font/" + FONTS[p].split(".")[1], [("Cache-Control", "max-age=864000")])
             if p == "/avatar.png":
                 try:
                     with open(os.path.join(S.root, "avatar.png"), "rb") as f: return self.send(200, f.read(), "image/png")
