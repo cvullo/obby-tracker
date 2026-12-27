@@ -1,7 +1,7 @@
 {
- "version": "0.3",
- "build": 26,
- "file": "Obby-Tracker-b26.zip",
- "sha256": "d867f20f6abf8692dbc6b15ae85fd3bd3c921f0fc2975cab04eb9c31a44f052f",
- "notes": "- Practice runs: like startpos runs, from anywhere in the tower, with their own graph and stats\n- Noclip, checkpoint restarts and the win pad are recognized in practice, each with its own color\n- Different ways of doing the same jump are told apart, so you can see which one works better\n- Practice teaches it new ways of doing jumps\n- Practice and all jump count as playtime, with AFK tracked\n- The overlay shows your run and its fails, and says when a tower isn't tracked\n- New How it works page that explains everything\n- Not a fail now counts in practice too\n- Shows up as Obby Tracker in Task Manager"
+ "version": "0.31",
+ "build": 27,
+ "file": "Obby-Tracker-b27.zip",
+ "sha256": "070b8c734c19f1fc61b5ecb83698a3cf4ed80179c2de55be75b27f40ed4a4472",
+ "notes": "- Being flung is recognized with any avatar, not just white and blue ones\n- Tracks much better in very dark spots\n- How it works page: avatars, dark spots and invisible parts explained"
 }
