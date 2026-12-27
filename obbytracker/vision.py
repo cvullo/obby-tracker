@@ -271,7 +271,7 @@ class Layout:
         if self.seen < 5 or self.miss > 150:
             # a few sizes per picture. It takes two readings that fit together before one is believed
             if self.sizes is None: self.sizes = self.tries(frame.shape[0])
-            n = len(self.sizes); m = 12 if self.seen < 5 else 4; ks = list(self.maybe) + [self.sizes[(self.i + a) % n] for a in range(m)]; self.i = (self.i + m) % n; new = {}
+            n = len(self.sizes); m = 12 if self.seen < 5 and self.miss < 300 else 3; ks = list(self.maybe) + [self.sizes[(self.i + a) % n] for a in range(m)]; self.i = (self.i + m) % n; new = {}
             for k in ks:
                 if k == self.scale or k in new: continue
                 h2 = self.cut(frame, k); v2 = read_timer(h2); old = self.maybe.get(k)
