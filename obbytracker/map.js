@@ -1,4 +1,4 @@
-// The map page: the tower in 3D, with the way through it to click on. The jumps come from map.py, the blocks from a scan of the tower.
+// The map page: the tower in 3D, with the way through it to click on. The jumps and the tower around them come from map.py, or from a scan.
 // It only draws when something changed, and everything you picked stays as it is while new fails come in.
 (()=>{      // a function, so nothing in here replaces something of the page with the same name
 const css=`
@@ -23,15 +23,20 @@ const css=`
 .mpm{display:flex;gap:6px;margin:0 0 12px}.mpm input{flex:1}.mpm button{padding:4px 12px 7px}.mph>button{margin-left:6px}
 .mpv{position:absolute;left:0;bottom:0;width:62%;background:var(--slab);z-index:3;box-shadow:0 0 0 2px var(--pl),0 0 22px #0009;padding:0 12px 10px}.mpv img{display:block;width:calc(100% + 24px);margin:0 -12px;aspect-ratio:16/9;max-height:calc(clamp(330px,100vh - 372px,760px) - 122px);object-fit:cover;background:#000}.mpq{display:flex;gap:12px;align-items:baseline;justify-content:space-between;padding:6px 0 4px;white-space:nowrap;overflow:hidden}.mpq b{font-size:17px}.mpq span{color:var(--soft);font-size:13px;overflow:hidden;text-overflow:ellipsis}.mpv>input{display:block;width:100%;margin:2px 0 9px;padding:0}.mpv .row{gap:8px;flex-wrap:nowrap}.mpv .row button{padding:4px 11px 7px}.mpv .tabs button{padding:4px 9px 5px!important}.mpv label{display:flex;gap:6px;align-items:center;font-size:13px;white-space:nowrap}
 @container(max-width:1000px){.mpv{width:76%}.mpv .row{gap:5px}.mpv label{font-size:12px}.mpv .row button{padding:4px 7px 7px}}@container(max-width:1000px){.mpf b{font-size:13px}.mpf button{min-width:60px;padding:6px 3px 9px 5px;border-left-width:4px}.mpf button:first-child{flex-basis:90px}.mpg{grid-template-columns:minmax(0,1fr) 300px}.mps button{width:104px}}@container(max-width:680px){.mpg{grid-template-columns:minmax(0,1fr)}.mpl{position:static}}
+.mpn{flex-wrap:wrap;gap:4px 16px;min-height:31px}
+.slab.mpx>.row:first-child{margin-bottom:12px}.mpx h3{font-size:21px;margin:0}.mpx .row button{padding:4px 12px 7px}.mpx p.sub{margin:0 0 12px}.mpx .mpxs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:0 0 16px;padding:0;list-style:none}.mpx svg{display:block;width:100%;height:auto;background:var(--side);margin-bottom:8px}.mpx li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;align-content:start;line-height:1.35}.mpx li svg{grid-column:1/-1}.mpx li b{font:700 17px/20px var(--num);color:var(--gl)}[data-theme=light] .mpx li b{color:var(--ink)}
+.mpx .mpxr{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;min-height:38px}.mpxr .t{font:700 28px/1 var(--num);min-width:74px}.mpxr .h{font-weight:700;font-size:19px;color:var(--aj)}.mpxr .h.ok{color:var(--good)}.mpxr small{color:var(--soft);font-size:14px}.mpx.on .mpxs{opacity:.6}
+.mpx .xw{fill:var(--pl)}.mpx .xl{fill:none;stroke:var(--plh);stroke-width:2}.mpx .xd{fill:none;stroke:var(--gl);stroke-width:2;stroke-dasharray:3 4}.mpx .xk{fill:var(--gl)}[data-theme=light] .mpx .xw{fill:#a9b4d0}[data-theme=light] .mpx .xl{stroke:#8d99ba}[data-theme=light] .mpx .xd{stroke:#a86400}
+@container(max-width:760px){.mpx .mpxs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
 document.head.append(Object.assign(document.createElement('style'),{textContent:css}));
 
 // what is shown right now. None of this is lost when the page redraws
 let D=null,dTw='',dSig='',busy='',bad='',fl=0,sel=-1,top2=false,sx=0,frac=null,more=false,lastH=0,focus_=null,J=[],P=[],flat=false;
 const el=(t,c,h='')=>{const x=document.createElement(t);if(c)x.className=c;x.innerHTML=h;return x},set=(x,h)=>{if(x._h===h)return false;x._h=h;x.innerHTML=h;return true},clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-const root=el('div'),head=el('div','row mph'),shared_=el('div'),pick_=el('div','mpf'),grid=el('div','mpg'),left=el('div','mpl'),box=el('div','mpc'),cv=el('canvas'),tools=el('div','mpt'),note=el('div','mpn'),strip_=el('div','mps'),panel=el('section','slab mpp'),glitch=el('section','slab mpd'),msg=el('div');
+const root=el('div'),head=el('div','row mph'),shared_=el('div'),pick_=el('div','mpf'),grid=el('div','mpg'),left=el('div','mpl'),box=el('div','mpc'),cv=el('canvas'),tools=el('div','mpt'),note=el('div','mpn'),strip_=el('div','mps'),panel=el('section','slab mpp'),glitch=el('section','slab mpd'),msg=el('div'),scan_=el('section','slab mpx');
 cv.tabIndex=0;cv.setAttribute('role','img');strip_.setAttribute('aria-label','Jumps');pick_.setAttribute('role','group');
-box.append(cv,tools);left.append(box,note,strip_,glitch);grid.append(left,panel);root.append(head,shared_,msg,pick_,grid);
+box.append(cv,tools);left.append(box,note,strip_,glitch);grid.append(left,panel);root.append(head,shared_,msg,scan_,pick_,grid);scan_.hidden=true;
 const g=cv.getContext('2d');
 
 // -- data
@@ -55,15 +60,24 @@ known=p=>D.known.some(([a,b])=>p>=a-.05&&p<=b+.05),odd_=j=>D.odd.some(o=>o.b>=j.
 pbAt=()=>{const p=T().pb.pos;return p>0&&!wins().length?near(p):-1},jn=j=>j.name||`${j.sure?'Jump':'Part'} ${j.k}`,jf=j=>one(T())||floors().length<2?jn(j):`${fn(T(),j.floor)}, ${j.name||jn(j).toLowerCase()}`,upw=p=>pcn(p)==null?mm(Math.max(0,p))+' up':pf(pcn(p))+(isT(T())?' through':' up');
 
 // where every jump is, in studs with y up. From the scanned tower if there is one, else from keys and turns, else just in order
-let geo=null,geoOf='',geoAt=0;
-async function getGeo(force){const id=tw;if(!force&&geoOf==id&&(geo||Date.now()-geoAt<30e3))return;if(geoOf!=id)geo=null;geoOf=id;geoAt=Date.now();let x=null;try{const r=await fetch('/api/map/geo?tower='+encodeURIComponent(id));if(r.ok)x=await r.json()}catch{}
-if(geoOf!=id||!x?.boxes?.length)return;geo=x;if(D&&dTw==id){place_();fit();paint()}}
+let geo=null,geoOf='',geoAt=0,prog=null,geoS='',FR=null;
+async function getGeo(force){const id=tw;if(!force&&geoOf==id&&Date.now()-geoAt<(geo?prog?.waiting?6e4:36e5:3e4))return;if(geoOf!=id){geo=null;prog=null;geoS=''}geoOf=id;geoAt=Date.now();let x=null;try{const r=await fetch('/api/map/geo?tower='+encodeURIComponent(id));if(r.ok)x=await r.json()}catch{}
+if(geoOf!=id||!x)return;const n=JSON.stringify(prog)!=JSON.stringify(x.progress||null);prog=x.progress||null;const B=(x.boxes||[]).filter(o=>o[7]==1),s=JSON.stringify([B,x.path]);if(!(x.path?.length>1)||s==geoS){if(n&&view=='map')paint();return}
+// more of it got built: you keep looking at the same thing
+geoS=s;geo={walls:B,path:x.path.map(([x,y,z,s])=>[s,x,y,z]).sort((a,b)=>a[0]-b[0])};if(D&&dTw==id){place_();if(cam.moved){scope_();dirty()}else fit();paint()}}
 window.mapReload=()=>getGeo(true);
-const solid=()=>geo&&geoOf==dTw&&geo.path?.length>1;
-function place_(){const p=D.path;flat=p.length<2;P=[];if(solid()){P=geo.path.map(([x,y,z,s])=>[s,x,y,z]).sort((a,b)=>a[0]-b[0]);J.forEach(j=>{j.p=posAt(j.at);j.known=true});return}
-if(flat){let row=0,c=0,f=J[0]?.floor;J.forEach((j,i)=>{if(i&&(j.floor!=f||++c>7)){row++;c=0;f=j.floor}j.p=[(row%2?7-c:c)*6,row*6.5,row*1.5];j.known=false;P.push([j.at,...j.p])})}
+const solid=()=>{if(!geo||geoOf!=dTw||!J.length)return false;const p=geo.path;return p.at(-1)[0]-p[0][0]>.8*(J.at(-1).b-J[0].a)},tall_=()=>!!D&&!isT(S.towers[dTw]);
+function place_(){const p=D.path;flat=p.length<2;P=[];FR=null;const own=tall_()&&D.frame?.floors?.length&&!flat;
+if(solid()){P=geo.path;J.forEach(j=>{j.p=posAt(j.at);j.known=true});return frame_()}
+if(flat){let row=0,c=0,f=J[0]?.floor;J.forEach((j,i)=>{if(i&&(j.floor!=f||++c>7)){row++;c=0;f=j.floor}j.p=[(row%2?7-c:c)*6,row*1.5,row*6.5];j.known=false;P.push([j.at,...j.p])})}
+else if(own){P=p;J.forEach(j=>{j.p=posAt(j.at);j.known=known(j.at)})}
 else{let i=0;const at=x=>{while(i<p.length-2&&p[i+1][0]<=x)i++;while(i&&p[i][0]>x)i--;const a=p[i],b=p[i+1],k=clamp((x-a[0])/((b[0]-a[0])||1),0,1);return[1,2,3].map(n=>a[n]+(b[n]-a[n])*k)};J.forEach(j=>{j.p=at(j.at);j.known=known(j.at)});P=spread(p)}
-if(!J.length)return;const r=n=>{const v=J.map(j=>j.p[n]);return Math.max(...v)-Math.min(...v)},k=Math.min(1,2.6*Math.max(r(0),r(1),12)/(r(2)||1)),w=([x,y,z])=>[x,z*k,-y];J.forEach(j=>j.p=w(j.p));P=P.map(([s,...v])=>[s,...w(v)])}
+if(!J.length)return;const r=n=>{const v=J.map(j=>j.p[n]);return Math.max(...v)-Math.min(...v)},k=own||flat?1:Math.min(1,2.6*Math.max(r(0),r(1),12)/(r(2)||1)),w=([x,y,z])=>[x,z*k,-y];J.forEach(j=>j.p=w(j.p));P=P.map(([s,...v])=>[s,...w(v)]);frame_()}
+// the tower around it: {x0,x1,z0,z1, floors:[[number, bottom, top]]}. From the map, else from a scan, else from how far the path goes. Obbies don't have one
+function frame_(){if(!tall_()||!J.length)return;const F=D.floors.length?D.floors:[{n:1,a:0}],B=solid()?geo.walls:[],f=D.frame,min=(v,i)=>v.reduce((a,o)=>Math.min(a,o[i]),1e9),max=(v,i)=>v.reduce((a,o)=>Math.max(a,o[i]),-1e9);
+if(!solid()&&!flat&&f?.floors?.length){const inn=(a,b)=>P.reduce((n,p)=>n+(p[3]>=a&&p[3]<=b),0),turn=inn(-f.z1,-f.z0)>=inn(f.z0,f.z1);FR={x0:f.x0,x1:f.x1,z0:turn?-f.z1:f.z0,z1:turn?-f.z0:f.z1,floors:f.floors.map(([a,b],i)=>[F[i]?.n??i+1,a,b])};return}
+let x0=min(P,1),x1=max(P,1),z0=min(P,3),z1=max(P,3);if(B.length>3){x0=min(B,0);x1=max(B,3);z0=min(B,2);z1=max(B,5)}else{const s=Math.max(x1-x0,z1-z0,10)*.58,x=(x0+x1)/2,z=(z0+z1)/2;x0=x-s;x1=x+s;z0=z-s;z1=z+s}
+const lo=min(P,2),hi=max(P,2),y=F.map((q,i)=>i?posAt(q.a)[1]:lo),n=(hi-lo)/F.length||8;for(let i=1;i<y.length;i++)y[i]=Math.max(y[i],y[i-1]+n*.15);FR={x0,x1,z0,z1,floors:F.map((q,i)=>[q.n,y[i],i+1<y.length?y[i+1]:Math.max(hi+n*.12,y[i]+n*.3)])}}
 // the turns and climbs stay, but every jump gets about the same room, or the short ones would sit on top of each other
 function spread(p){const n=J.length;if(n<2)return p;const O=J.map(j=>j.p),hd=i=>[O[i][0]-O[i-1][0],O[i][1]-O[i-1][1],O[i][2]-O[i-1][2]],len=O.slice(1).map((_,i)=>Math.hypot(...hd(i+1).slice(0,2))).sort((a,b)=>a-b),m=Math.max(1,len[n-1>>1]),N=[[0,0,0]];let a=0;
 for(let i=1;i<n;i++){const[x,y,z]=hd(i),l=Math.hypot(x,y),k=clamp(l,m*.9,m*1.7);if(l>m*.12)a=Math.atan2(y,x);const q=N[i-1];N.push([q[0]+Math.cos(a)*k,q[1]+Math.sin(a)*k,q[2]+clamp(z,-m*.8,m*.8)])}
@@ -73,7 +87,7 @@ const posAt=p=>{let a=0,b=P.length-1;while(a<b){const m=(a+b)>>1;P[m][0]<p?a=m+1
 const floorAt=p=>{let n=D.floors[0]?.n||1;for(const f of D.floors)if(f.a<=p+.01)n=f.n;return n};
 
 // -- camera: looks at x,y,z from d studs away, turned by yaw and el up
-const cam={yaw:.62,el:.42,d:100,x:0,y:0,z:0,dim:0,moved:false};let vw=0,vh=0,size=4,pts_=[],ext=null,slice=[-1e6,1e6],anim=null,raf=0,B_=null;
+const cam={yaw:.62,el:.42,d:100,x:0,y:0,z:0,dim:0,moved:false};let vw=0,vh=0,size=4,pts_=[],ext=null,anim=null,raf=0,B_=null;
 const fov=()=>top2?.06:.36,foc=()=>vh/2/Math.tan(fov());
 function basis(){const c=Math.cos(cam.yaw),s=Math.sin(cam.yaw),C=Math.cos(cam.el),S=Math.sin(cam.el),b=[s*C,S,c*C];return B_={r:[c,0,-s],u:[-s*S,C,-c*S],b,e:[cam.x+b[0]*cam.d,cam.y+b[1]*cam.d,cam.z+b[2]*cam.d],f:foc()}}
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],proj=p=>{const q=[p[0]-B_.e[0],p[1]-B_.e[1],p[2]-B_.e[2]],w=-dot(q,B_.b);return w<.5?[-1e4,-1e4,w]:[vw/2+dot(q,B_.r)/w*B_.f,vh/2-dot(q,B_.u)/w*B_.f,w]};
@@ -83,16 +97,14 @@ function glide(to,ms=420){const a={};for(const k in to)a[k]=cam[k];anim={a,to,t0
 function zoom(k,x=vw/2,y=vh/2){anim=null;const d=clamp(cam.d/k,size*3*.36/fov(),(ext?ext.r*9:900)*.36/fov());k=cam.d/d;shift((vw/2-x)*(1-1/k),(vh/2-y)*(1-1/k));cam.d=d;cam.moved=true;dirty()}
 // what's shown: the floor you picked is one slice of the height
 function scope_(){const L=shown();pts_=[];ext=null;if(!L.length)return;const a=L[0].a-.5,b=L.at(-1).b,q=P.filter(p=>p[0]>=a&&p[0]<=b+.1),st=Math.max(1,Math.ceil(q.length/1600));pts_=q.filter((_,i)=>i%st==0||i==q.length-1);
-const d=[];for(let i=1;i<L.length;i++)d.push(Math.hypot(L[i].p[0]-L[i-1].p[0],L[i].p[2]-L[i-1].p[2]));d.sort((x,y)=>x-y);size=solid()?4:clamp((d[d.length>>1]||6)*.5,.5,12);
-const ys=q.filter(p=>p[0]>=a+.5&&p[0]<b-.05).map(p=>p[2]);slice=solid()&&fl&&ys.length?[Math.min(...ys)-4.5,Math.max(...ys)+6]:[-1e6,1e6];setBoxes();setLine();
-const A=[...L.map(j=>j.p),...pts_.map(p=>p.slice(1))],lo=[0,1,2].map(n=>Math.min(...A.map(p=>p[n]))-size),hi=[0,1,2].map(n=>Math.max(...A.map(p=>p[n]))+size);
-if(solid())for(const o of geo.boxes){if(o[4]<=slice[0]||o[1]>=slice[1])continue;for(let n=0;n<3;n++){let u=o[n],v=o[n+3];if(n==1)u=Math.max(u,slice[0]),v=Math.min(v,slice[1]);if(u<lo[n])lo[n]=u;if(v>hi[n])hi[n]=v}}
+const d=[];for(let i=1;i<L.length;i++)d.push(Math.hypot(L[i].p[0]-L[i-1].p[0],L[i].p[2]-L[i-1].p[2]));d.sort((x,y)=>x-y);size=clamp((d[d.length>>1]||6)*.5,.5,12);if(FR){const w=FR.x1-FR.x0;size=fl?clamp(w*.055,size,size*1.3):clamp(w*.11,size*1.2,size*1.8)}
+const Y=FR?.floors.filter(f=>!fl||f[0]==fl),A=[...L.map(j=>j.p),...pts_.map(p=>p.slice(1))];if(Y?.length)A.push([FR.x0,Y[0][1]-size*.6,FR.z0],[FR.x1,Y.at(-1)[2]-size*.5,FR.z1]);const pad=Y?.length?0:size,lo=[0,1,2].map(n=>Math.min(...A.map(p=>p[n]))-pad),hi=[0,1,2].map(n=>Math.max(...A.map(p=>p[n]))+pad);setBoxes();setLine();
 ext={lo,hi,r:Math.hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2])/2}}
 // the whole part in view
-function fit(soft){const first=!cam.ok||!soft;cam.moved=false;scope_();if(!vw||!ext)return dirty();const c={yaw:top2?0:.62,el:top2?Math.PI/2:fl||one(T())?.5:.3,dim:0,x:(ext.lo[0]+ext.hi[0])/2,y:(ext.lo[1]+ext.hi[1])/2,z:(ext.lo[2]+ext.hi[2])/2},keep={...cam};Object.assign(cam,c);basis();const t=Math.tan(fov()),as=vw/vh;let d=1;
-const A=solid()?[0,1,2,3,4,5,6,7].map(i=>[0,1,2].map(n=>i>>n&1?ext.hi[n]:ext.lo[n])):[...shown().map(j=>j.p),...pts_.map(p=>p.slice(1))],pad=solid()?0:size;for(const v of A){const q=v.map((v,n)=>v-[cam.x,cam.y,cam.z][n]),z=pad+dot(q,B_.b);d=Math.max(d,z+Math.abs(dot(q,B_.r))/(t*as),z+Math.abs(dot(q,B_.u))/t)}c.d=d*1.07;
+function fit(soft){const first=!cam.ok||!soft;cam.moved=false;scope_();if(!vw||!ext)return dirty();const c={yaw:top2?0:.62,el:top2?Math.PI/2:fl||one(T())?.5:.24,dim:0,x:(ext.lo[0]+ext.hi[0])/2,y:(ext.lo[1]+ext.hi[1])/2,z:(ext.lo[2]+ext.hi[2])/2},keep={...cam};Object.assign(cam,c);basis();const t=Math.tan(fov()),as=vw/vh;let d=1;
+const A=FR?[0,1,2,3,4,5,6,7].map(i=>[0,1,2].map(n=>i>>n&1?ext.hi[n]:ext.lo[n])):[...shown().map(j=>j.p),...pts_.map(p=>p.slice(1))],pad=FR?0:size;for(const v of A){const q=v.map((v,n)=>v-[cam.x,cam.y,cam.z][n]),z=pad+dot(q,B_.b);d=Math.max(d,z+Math.abs(dot(q,B_.r))/(t*as),z+Math.abs(dot(q,B_.u))/t)}c.d=d*(FR?1.03:1.07);
 if(first){anim=null;cam.d=c.d;cam.ok=true}else{Object.assign(cam,keep);const k=Math.round((cam.yaw-c.yaw)/(2*Math.PI));cam.yaw-=k*2*Math.PI;glide(c)}dirty()}
-const near_=()=>(solid()?34:size*11)/2/Math.tan(fov());
+const near_=()=>(fl||!FR?size*11:size*8)/2/Math.tan(fov());
 function seek(){const j=J[sel];if(!j||!vw||fl&&j.floor!=fl)return;cam.moved=true;glide({x:j.p[0],y:j.p[1],z:j.p[2],d:Math.min(cam.d,near_()),dim:1})}
 
 // -- drawing. The blocks are drawn by the graphics card, the line too. Markers go on top
@@ -100,21 +112,20 @@ const gc=document.createElement('canvas');gc.setAttribute('aria-hidden','true');
 const VS=`#version 300 es
 precision highp float;precision highp int;
 layout(location=0)in vec3 lo;layout(location=1)in vec3 hi;layout(location=2)in uvec4 c;
-uniform vec3 E,R,U,K,T;uniform vec2 S,Y,N;uniform float F,Q,Z,W;uniform int pass_;
+uniform vec3 E,R,U,K;uniform vec2 S,N;uniform float F,Q,Z;uniform int pass_;
 out vec3 p;flat out vec3 a,b,n,col;flat out float al;
 float fd(float s){return smoothstep(0.,.2,s/Q);}
-void main(){gl_Position=vec4(2.,2.,2.,1.);a=vec3(lo.x,max(lo.y,Y.x),lo.z);b=vec3(hi.x,min(hi.y,Y.y),hi.z);if(b.y<=a.y)return;
+void main(){gl_Position=vec4(2.,2.,2.,1.);a=lo;b=hi;
 int ax=gl_VertexID/6,v=gl_VertexID%6;vec2 q=vec2(v==1||v==2||v==4,v==2||v==4||v==5);vec3 m=(a+b)*.5;bool up=E[ax]>m[ax];if(up?E[ax]<=b[ax]:E[ax]>=a[ax])return;
 n=vec3(0.);n[ax]=up?1.:-1.;p=ax==0?vec3(up?b.x:a.x,mix(a.yz,b.yz,q)):ax==1?vec3(mix(a.x,b.x,q.x),up?b.y:a.y,mix(a.z,b.z,q.y)):vec3(mix(a.xy,b.xy,q),up?b.z:a.z);
-float k=0.;uint f=c.a;if(Z>0.){vec3 v=T-E;float t=clamp(dot(m-E,v)/dot(v,v),0.,.86);vec3 s=E+v*t;t=clamp(dot(clamp(s,a,b)-E,v)/dot(v,v),0.,.86);s=E+v*t;k=Z*(1.-smoothstep(.3*W,2.2*W,distance(s,clamp(s,a,b))));}if((f&1u)>0u)k=max(k,fd(E.x-hi.x));if((f&2u)>0u)k=max(k,fd(lo.x-E.x));if((f&4u)>0u)k=max(k,fd(E.z-hi.z));if((f&8u)>0u)k=max(k,fd(lo.z-E.z));if((f&16u)>0u)k=max(k,fd(E.y-hi.y)*smoothstep(-2.,8.,hi.y-T.y));
-al=mix(1.,.08,k);if((pass_==1)==(al>.995))return;col=vec3(c.rgb)/255.;vec3 w=p-E;float z=-dot(w,K);gl_Position=vec4(dot(w,R)*F/S.x,dot(w,U)*F/S.y,(N.y+N.x)/(N.y-N.x)*z-2.*N.y*N.x/(N.y-N.x),z);}`,
+uint f=c.a;float x=max((f&1u)>0u?fd(E.x-hi.x):0.,(f&2u)>0u?fd(lo.x-E.x):0.),y=max((f&4u)>0u?fd(E.z-hi.z):0.,(f&8u)>0u?fd(lo.z-E.z):0.),k=(f&64u)>0u?mix(min(x,y),max(x,y),Z):max(x,y);
+if((f&16u)>0u)k=max(k,fd(E.y-hi.y)*.94);if((f&32u)>0u)k=max(k,fd(lo.y-E.y));
+al=mix(1.,.07,k);if((pass_==1)==(al>.995))return;col=vec3(c.rgb)/255.;vec3 w=p-E;float z=-dot(w,K);gl_Position=vec4(dot(w,R)*F/S.x,dot(w,U)*F/S.y,(N.y+N.x)/(N.y-N.x)*z-2.*N.y*N.x/(N.y-N.x),z);}`,
 FS=`#version 300 es
-precision highp float;precision highp sampler3D;
-in vec3 p;flat in vec3 a,b,n,col;flat in float al;uniform vec3 T,bg,g0,gs;uniform float dim,rad,cell,st;uniform sampler3D occ;out vec4 o;
-float oc(vec3 q){return texture(occ,(q-g0)/gs).r;}
+precision highp float;
+in vec3 p;flat in vec3 a,b,n,col;flat in float al;uniform vec3 T,bg;uniform float dim,rad,st;out vec4 o;
 void main(){vec3 d=min(p-a,b-p)+abs(n)*1e5,w=fwidth(p),s=b-a+abs(n)*1e5;float px=max(max(w.x,w.y),w.z),e=min(d.x,min(d.y,d.z)),th=min(s.x,min(s.y,s.z));
 float l=n.y>.5?1.03:n.y<-.5?.5:n.x>.5?.84:n.x<-.5?.7:n.z>.5?.77:.64;
-if(cell>0.){float k=oc(p+n*cell)*.55+oc(p+n*cell*2.3)*.6;l*=1.-.5*clamp(k*1.5-.08,0.,1.);}
 if(abs(n.y)<.5)l*=.93+.07*clamp((p.y-a.y)/6.,0.,1.);
 float ln=(1.-smoothstep(max(.07*st,px*.6),max(.16*st,px*1.7),e))*clamp(th/(px*7.)-.3,0.,1.);
 vec3 c=col*l;c=n.y>.5?mix(c,c*.55+.3,ln*.45):mix(c,c*.55,ln*.6);
@@ -128,24 +139,20 @@ vec2 x=A.xy/A.z*F,y=B.xy/B.z*F,d=y-x;float L=length(d);d=L<.001?vec2(1.,0.):d/L;
 FL=`#version 300 es
 precision highp float;in vec4 k;in float t;uniform float al;out vec4 o;void main(){float A=al*(k.a>.5?1.:.6);o=vec4(k.rgb*A,A);}`;
 function start(){const x=gc.getContext('webgl2',{antialias:true,alpha:true,powerPreference:'low-power'});if(!x)return null;const mk=(v,f)=>{const p=x.createProgram();for(const[t,s]of[[x.VERTEX_SHADER,v],[x.FRAGMENT_SHADER,f]]){const h=x.createShader(t);x.shaderSource(h,s);x.compileShader(h);if(!x.getShaderParameter(h,x.COMPILE_STATUS)&&!x.isContextLost())console.error(x.getShaderInfoLog(h));x.attachShader(p,h)}x.linkProgram(p);const u={};return{p,u:n=>n in u?u[n]:u[n]=x.getUniformLocation(p,n)}};
-return{x,box:mk(VS,FS),line:mk(VL,FL),bb:x.createBuffer(),lb:x.createBuffer(),wb:x.createBuffer(),tx:x.createTexture(),n:0,ln:0,of:null}}
+return{x,box:mk(VS,FS),line:mk(VL,FL),bb:x.createBuffer(),lb:x.createBuffer(),wb:x.createBuffer(),n:0,ln:0}}
 gc.addEventListener('webglcontextlost',v=>{v.preventDefault();G=null});gc.addEventListener('webglcontextrestored',()=>{G=start();if(D){scope_();dirty()}});
 const pack=L=>{const b=new ArrayBuffer(L.length*28),f=new Float32Array(b),u=new Uint8Array(b);L.forEach((o,i)=>{for(let n=0;n<6;n++)f[i*7+n]=o[n];u.set([o[6][0],o[6][1],o[6][2],o[7]],i*28+24)});return b};
-// which walls of the frame a block is part of, so the ones in front of you can fade
-function sides(L){const F=L.filter(o=>o[7]==1);if(!F.length)return;const H=24,bins=new Map();F.forEach(o=>{for(let k=Math.floor(o[1]/H);k<=Math.floor(o[4]/H);k++){const b=bins.get(k);if(!b)bins.set(k,[o[0],o[3],o[2],o[5]]);else{b[0]=Math.min(b[0],o[0]);b[1]=Math.max(b[1],o[3]);b[2]=Math.min(b[2],o[2]);b[3]=Math.max(b[3],o[5])}}});
-F.forEach(o=>{const[x0,x1,z0,z1]=bins.get(Math.floor((o[1]+o[4])/2/H))||bins.get(Math.floor(o[1]/H)),X=x1-x0||1,Z=z1-z0||1,w=o[3]-o[0],d=o[5]-o[2],h=o[4]-o[1],tx=Math.max(1.5,X*.06),tz=Math.max(1.5,Z*.06);let m=0;if(w<X*.5){if(o[3]>x1-tx)m|=1;if(o[0]<x0+tx)m|=2}if(d<Z*.5){if(o[5]>z1-tz)m|=4;if(o[2]<z0+tz)m|=8}
-if(h<.5*Math.min(w,d)&&!(m&&Math.min(w,d)<3))m=16;if(!m){const a=((o[0]+o[3])-(x0+x1))/X,b=((o[2]+o[5])-(z0+z1))/Z;m=Math.abs(a)>Math.abs(b)?a>0?1:2:b>0?4:8}o[7]=m})}
-function setBoxes(){G??=start();if(!G)return;const x=G.x;if(solid()){if(G.of!=geo){const L=geo.boxes.map(o=>[...o.slice(0,6),hex(o[6]),o[7]]).sort((a,b)=>a[7]-b[7]||a[1]-b[1]);sides(L);G.L=L;G.n0=L.findIndex(o=>o[7]);if(G.n0<0)G.n0=L.length;x.bindBuffer(x.ARRAY_BUFFER,G.bb);x.bufferData(x.ARRAY_BUFFER,pack(L),x.STATIC_DRAW);shade(L);G.of=geo}
-// only the blocks in the slice are handed over
-const cut=(a,b)=>{while(a<b&&G.L[a][4]<=slice[0])a++;while(b>a&&G.L[b-1][1]>=slice[1])b--;return[a,b-a]};G.r=[cut(0,G.n0),cut(G.n0,G.L.length)]}
-else{colors();fcKey();const s=size/2;const L=shown().map(j=>{const[a,y,c]=j.p,k=s*(j.sure?1:.78);return[a-k,y-s*.5,c-k,a+k,y,c+k,mix(fcl(j.floor),C.back,j.sure?0:.35),0]});x.bindBuffer(x.ARRAY_BUFFER,G.bb);x.bufferData(x.ARRAY_BUFFER,pack(L),x.STATIC_DRAW);G.r=[[0,L.length],[0,0]];G.cell=0;G.of=null}}
-// how crowded it is everywhere, for the soft shade in corners
-function shade(L){const x=G.x,lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const o of L)for(let n=0;n<3;n++){if(o[n]<lo[n])lo[n]=o[n];if(o[n+3]>hi[n])hi[n]=o[n+3]}const c=Math.max(2,...[0,1,2].map(n=>(hi[n]-lo[n])/240),Math.cbrt((hi[0]-lo[0])*(hi[1]-lo[1])*(hi[2]-lo[2])/3e6)),g0=lo.map(v=>v-3*c),N=[0,1,2].map(n=>Math.ceil((hi[n]-lo[n])/c)+6),A=new Float32Array(N[0]*N[1]*N[2]);
-for(const o of L){const r=[0,1,2].map(n=>[(o[n]-g0[n])/c,(o[n+3]-g0[n])/c]),i=r.map(([a,b])=>[Math.floor(a),Math.min(Math.ceil(b),1e9)]),ov=(n,k)=>Math.min(r[n][1],k+1)-Math.max(r[n][0],k);for(let z=i[2][0];z<i[2][1];z++){const a=ov(2,z);for(let y=i[1][0];y<i[1][1];y++){const b=a*ov(1,y);for(let q=i[0][0];q<i[0][1];q++)A[(z*N[1]+y)*N[0]+q]+=b*ov(0,q)}}}
-const u=new Uint8Array(A.length);for(let i=0;i<u.length;i++)u[i]=Math.min(255,A[i]*255);x.bindTexture(x.TEXTURE_3D,G.tx);x.pixelStorei(x.UNPACK_ALIGNMENT,1);x.texImage3D(x.TEXTURE_3D,0,x.R8,N[0],N[1],N[2],0,x.RED,x.UNSIGNED_BYTE,u);for(const[k,v]of[[x.TEXTURE_MIN_FILTER,x.LINEAR],[x.TEXTURE_MAG_FILTER,x.LINEAR],[x.TEXTURE_WRAP_S,x.CLAMP_TO_EDGE],[x.TEXTURE_WRAP_T,x.CLAMP_TO_EDGE],[x.TEXTURE_WRAP_R,x.CLAMP_TO_EDGE]])x.texParameteri(x.TEXTURE_3D,k,v);G.g0=g0;G.gs=N.map(v=>v*c);G.cell=c}
-function setLine(){if(!G)return;const x=G.x;colors();fcKey();const up=solid()?.25:size*.06,L=[];for(let i=1;i<pts_.length;i++){const a=pts_[i-1],b=pts_[i],m=(a[0]+b[0])/2,k=solid()||!flat&&known(m);if(!k&&i%2)continue;L.push([a[1],a[2]+up,a[3],b[1],b[2]+up,b[3],solid()?C.light?[20,24,40]:[255,255,255]:mix(fcl(floorAt(m)),C.light?[0,0,0]:[255,255,255],.35),k?255:0])}x.bindBuffer(x.ARRAY_BUFFER,G.lb);x.bufferData(x.ARRAY_BUFFER,pack(L),x.STATIC_DRAW);G.ln=L.length}
+// the platforms, and the tower around them. The number behind a wall's color says when it turns see-through: 1 2 4 8 with you outside of that side, 16 with you above it, 32 with you below, 64 only if both sides say so
+function setBoxes(){G??=start();if(!G)return;const x=G.x;colors();fcKey();const s=size/2,L=shown().map(j=>{const[a,y,c]=j.p,k=s*(j.sure?1:.78);return[a-k,y-s*.5,c-k,a+k,y,c+k,FR?C.light?mix(fcl(j.floor),[0,0,0],j.sure||!fl?.12:0):mix(fcl(j.floor),[255,255,255],j.sure||!fl?.5:.28):mix(fcl(j.floor),C.back,j.sure?0:.35),0]});
+if(FR){const{x0,x1,z0,z1}=FR,t=Math.max(.3,(x1-x0)*.018),q=t*2.1,F=FR.floors.filter(f=>!fl||f[0]==fl),off=size*.5;F.forEach(([n,a,b],i)=>{a-=off;b-=off;const c=fcl(n),W=mix(c,C.back,C.light?.35:.42),K=mix(W,[0,0,0],C.light?.22:.4),r=Math.min(t*1.6,(b-a)*.2),e=t*.45,add=(...o)=>L.push(o);
+add(x0,a-t*.6,z0,x1,a,z1,mix(W,[0,0,0],.18),(i?16:0)|32);
+add(x1,a,z0,x1+t,b-r,z1,W,1);add(x0-t,a,z0,x0,b-r,z1,W,2);add(x0,a,z1,x1,b-r,z1+t,W,4);add(x0,a,z0-t,x1,b-r,z0,W,8);
+add(x1,b-r,z0,x1+t+e,b,z1,K,1);add(x0-t-e,b-r,z0,x0,b,z1,K,2);add(x0,b-r,z1,x1,b,z1+t+e,K,4);add(x0,b-r,z0-t-e,x1,b,z0,K,8);
+for(const u of[0,1])for(const v of[0,1])add(u?x1:x0-q,a,v?z1:z0-q,u?x1+q:x0,b,v?z1+q:z0,K,(u?1:2)|(v?4:8)|64)})}
+x.bindBuffer(x.ARRAY_BUFFER,G.bb);x.bufferData(x.ARRAY_BUFFER,pack(L),x.STATIC_DRAW);G.n=L.length}
+function setLine(){if(!G)return;const x=G.x;colors();fcKey();const up=size*.06,L=[];for(let i=1;i<pts_.length;i++){const a=pts_[i-1],b=pts_[i],m=(a[0]+b[0])/2,k=!fl||solid()||!flat&&known(m);if(!k&&i%2)continue;L.push([a[1],a[2]+up,a[3],b[1],b[2]+up,b[3],FR?C.light?[20,24,40]:[255,255,255]:mix(fcl(floorAt(m)),C.light?[0,0,0]:[255,255,255],.35),k?255:0])}x.bindBuffer(x.ARRAY_BUFFER,G.lb);x.bufferData(x.ARRAY_BUFFER,pack(L),x.STATIC_DRAW);G.ln=L.length}
 const hex=h=>{h=h.trim().replace('#','');if(h.length==3)h=[...h].map(c=>c+c).join('');return[0,2,4].map(i=>parseInt(h.slice(i,i+2),16)||0)},mix=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k),rgb_=(c,a=1)=>`rgba(${c.map(Math.round)},${a})`,lumi=c=>c[0]*.3+c[1]*.59+c[2]*.11;
-let C={},cTh='',fc={},last='',hov=-1,marks=[],line_=[];function colors(){const k=document.documentElement.dataset.theme;if(k==cTh)return false;cTh=k;const s=getComputedStyle(document.documentElement);for(const n of['bg','side','panel','line','ink','dim','good','aj','lift'])C[n]=hex(s.getPropertyValue('--'+n));C.light=k=='light';C.back=mix(C.side,C.bg,.35);fc={};return true}
+let C={},cTh='',fc={},last='',hov=-1,marks=[],line_=[],nums=[];function colors(){const k=document.documentElement.dataset.theme;if(k==cTh)return false;cTh=k;const s=getComputedStyle(document.documentElement);for(const n of['bg','side','panel','line','ink','dim','good','aj','lift'])C[n]=hex(s.getPropertyValue('--'+n));C.light=k=='light';C.back=mix(C.side,C.bg,.35);fc={};return true}
 const fcKey=()=>{const k=tw+cTh+T().floors.map(f=>f.color);if(last==k)return false;last=k;fc={};return true};
 const fcl=n=>fc[n]??=(()=>{let c=hex(hexOf(T(),n));const b=lumi(C.back);for(let i=0;i<12&&Math.abs(lumi(c)-b)<(C.light?45:38);i++)c=C.light?mix(c,[0,0,0],.1):Math.max(...c)<40?mix(c,[255,255,255],.2):Math.max(...c)<235?c.map(v=>Math.min(255,v*1.13+2)):mix(c,[255,255,255],.07);return c})();
 function setView(p){const x=G.x,u=p.u,s=ext?.r||100,far=cam.d+s*4+50,nr=Math.max(.4,Math.min(cam.d*.05,4));x.useProgram(p.p);x.uniform3fv(u('E'),B_.e);x.uniform3fv(u('R'),B_.r);x.uniform3fv(u('U'),B_.u);x.uniform3fv(u('K'),B_.b);x.uniform2f(u('S'),vw/2,vh/2);x.uniform2f(u('N'),Math.max(nr,top2?cam.d-s*3:0),far);x.uniform1f(u('F'),B_.f)}
@@ -153,15 +160,16 @@ function bind(b,first=0,int=true){const x=G.x;x.bindBuffer(x.ARRAY_BUFFER,b);for
 function frame(now){raf=0;if(!D||!cv.isConnected||!vw)return;
 if(anim){const k=clamp((now-anim.t0)/anim.ms,0,1),q=k*k*(3-2*k);for(const n in anim.to)cam[n]=anim.a[n]+(anim.to[n]-anim.a[n])*q;if(k<1)raf=requestAnimationFrame(frame);else anim=null}
 if(colors()|fcKey()){setBoxes();setLine()}const t=T(),dpr=Math.min(2,devicePixelRatio||1),bw=Math.round(vw*dpr),bh=Math.round(vh*dpr);for(const c of[cv,gc])if(c.width!=bw||c.height!=bh){c.width=bw;c.height=bh}basis();const L=shown();
-if(G&&!G.x.isContextLost()){const x=G.x;x.viewport(0,0,bw,bh);x.clearColor(0,0,0,0);x.clear(x.COLOR_BUFFER_BIT|x.DEPTH_BUFFER_BIT);if(L.length&&G.r){x.enable(x.DEPTH_TEST);x.depthFunc(x.LEQUAL);x.depthMask(true);x.disable(x.BLEND);setView(G.box);const u=G.box.u;x.uniform3f(u('T'),cam.x,cam.y,cam.z);x.uniform2fv(u('Y'),slice);x.uniform1f(u('Q'),top2?cam.d*.2:cam.d);x.uniform1f(u('dim'),walk?0:cam.dim);x.uniform1f(u('Z'),walk||top2||!solid()?0:cam.dim);x.uniform1f(u('W'),1);x.uniform1f(u('rad'),solid()?15:size*4);x.uniform1f(u('st'),solid()?1:size/4);x.uniform3fv(u('bg'),C.back.map(v=>v/255));x.uniform1f(u('cell'),G.cell||0);if(G.cell){x.uniform3fv(u('g0'),G.g0);x.uniform3fv(u('gs'),G.gs)}x.activeTexture(x.TEXTURE0);x.bindTexture(x.TEXTURE_3D,G.tx);x.uniform1i(u('occ'),0);
-const run=([a,n],ps)=>{if(!n)return;bind(G.bb,a);x.uniform1i(u('pass_'),ps);x.drawArraysInstanced(x.TRIANGLES,0,18,n)};run(G.r[0],0);run(G.r[1],0);
-if(walk){const[a,y,c]=posAt(walk.p),k=solid()?1:size/5,m=C.good,o=[[-1,0,-.5,-.05,2,.5,mix(m,[0,0,0],.45)],[.05,0,-.5,1,2,.5,mix(m,[0,0,0],.45)],[-1,2,-.5,1,4,.5,m],[-2,2,-.5,-1.05,4,.5,[245,205,80]],[1.05,2,-.5,2,4,.5,[245,205,80]],[-.6,4,-.6,.6,5.2,.6,[245,205,80]]].map(([a0,b0,c0,a1,b1,c1,q])=>[a+a0*k,y+b0*k,c+c0*k,a+a1*k,y+b1*k,c+c1*k,q,0]);x.bindBuffer(x.ARRAY_BUFFER,G.wb);x.bufferData(x.ARRAY_BUFFER,pack(o),x.DYNAMIC_DRAW);bind(G.wb);x.uniform2f(u('Y'),-1e6,1e6);x.uniform1i(u('pass_'),0);x.drawArraysInstanced(x.TRIANGLES,0,18,o.length);x.uniform2fv(u('Y'),slice)}
+if(G&&!G.x.isContextLost()){const x=G.x;x.viewport(0,0,bw,bh);x.clearColor(0,0,0,0);x.clear(x.COLOR_BUFFER_BIT|x.DEPTH_BUFFER_BIT);if(L.length&&G.n){x.enable(x.DEPTH_TEST);x.depthFunc(x.LEQUAL);x.depthMask(true);x.disable(x.BLEND);setView(G.box);const u=G.box.u;x.uniform3f(u('T'),cam.x,cam.y,cam.z);x.uniform1f(u('Q'),top2?cam.d*.2:cam.d);x.uniform1f(u('dim'),walk?0:cam.dim*(FR?.5:1));x.uniform1f(u('Z'),walk?1:cam.dim);x.uniform1f(u('rad'),size*4);x.uniform1f(u('st'),size/4);x.uniform3fv(u('bg'),C.back.map(v=>v/255));
+const run=ps=>{bind(G.bb);x.uniform1i(u('pass_'),ps);x.drawArraysInstanced(x.TRIANGLES,0,18,G.n)};run(0);
+if(walk){const[a,y,c]=posAt(walk.p),k=size/5,m=C.good,o=[[-1,0,-.5,-.05,2,.5,mix(m,[0,0,0],.45)],[.05,0,-.5,1,2,.5,mix(m,[0,0,0],.45)],[-1,2,-.5,1,4,.5,m],[-2,2,-.5,-1.05,4,.5,[245,205,80]],[1.05,2,-.5,2,4,.5,[245,205,80]],[-.6,4,-.6,.6,5.2,.6,[245,205,80]]].map(([a0,b0,c0,a1,b1,c1,q])=>[a+a0*k,y+b0*k,c+c0*k,a+a1*k,y+b1*k,c+c1*k,q,0]);x.bindBuffer(x.ARRAY_BUFFER,G.wb);x.bufferData(x.ARRAY_BUFFER,pack(o),x.DYNAMIC_DRAW);bind(G.wb);x.uniform1i(u('pass_'),0);x.drawArraysInstanced(x.TRIANGLES,0,18,o.length)}
 x.enable(x.BLEND);x.blendFunc(x.ONE,x.ONE_MINUS_SRC_ALPHA);x.depthMask(false);
-// the line: clear where you can see it, faint behind blocks
-if(G.ln){setView(G.line);const l=G.line.u;bind(G.lb,0,false);x.uniform1f(l('wd'),solid()?clamp(1.1+B_.f/cam.d*.15,1.4,2.6):3);x.uniform1f(l('al'),.95);x.drawArraysInstanced(x.TRIANGLE_STRIP,0,4,G.ln);x.depthFunc(x.GREATER);x.uniform1f(l('al'),.2);x.drawArraysInstanced(x.TRIANGLE_STRIP,0,4,G.ln);x.depthFunc(x.LEQUAL);x.useProgram(G.box.p)}
-if(solid()&&cam.dim>0&&!walk&&!top2)run(G.r[0],1);run(G.r[1],1);x.depthMask(true)}}
-g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,vw,vh);g.textAlign='center';g.textBaseline='middle';marks=[];line_=[];if(!L.length){g.fillStyle=rgb_(C.dim);g.font='15px Ubuntu,sans-serif';g.fillText('No jumps learned here yet',vw/2,vh/2);return}
+// the line: clear where you can see it, faint behind something
+if(G.ln){setView(G.line);const l=G.line.u;bind(G.lb,0,false);x.uniform1f(l('wd'),FR&&!fl&&cam.dim<.5?clamp((FR.x1-FR.x0)*B_.f/cam.d/24,2.4,4):3);x.uniform1f(l('al'),.95);x.drawArraysInstanced(x.TRIANGLE_STRIP,0,4,G.ln);x.depthFunc(x.GREATER);x.uniform1f(l('al'),.2);x.drawArraysInstanced(x.TRIANGLE_STRIP,0,4,G.ln);x.depthFunc(x.LEQUAL);x.useProgram(G.box.p)}
+run(1);x.depthMask(true)}}
+g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,vw,vh);g.textAlign='center';g.textBaseline='middle';marks=[];line_=[];nums=[];if(!L.length){g.fillStyle=rgb_(C.dim);g.font='15px Ubuntu,sans-serif';g.fillText('No jumps learned here yet',vw/2,vh/2);return}
 line_=pts_.map(p=>[p[0],...proj(p.slice(1))]);if(!G){g.strokeStyle=rgb_(C.dim);g.lineWidth=2;g.beginPath();line_.forEach((q,i)=>i?g.lineTo(q[1],q[2]):g.moveTo(q[1],q[2]));g.stroke()}
+if(FR&&!fl&&!top2&&!walk&&cam.dim<.5){g.font='700 16px Ubuntu,sans-serif';FR.floors.forEach(([n,a,b])=>{const c=[[FR.x0,FR.z0],[FR.x1,FR.z0],[FR.x0,FR.z1],[FR.x1,FR.z1]].map(([x,z])=>[proj([x,a,z]),proj([x,b,z])]).sort((p,q)=>q[0][0]-p[0][0])[0];if(Math.abs(c[0][1]-c[1][1])<15||c[0][2]<1)return;const x=Math.max(c[0][0],c[1][0])+22,y=(c[0][1]+c[1][1])/2;g.fillStyle=rgb_(mix(fcl(n),C.ink,C.light?.35:.2));g.fillText(n,x,y);nums.push([n,x,y])})}
 const S_=J[sel],H=J[hov];L.forEach(j=>{if(!j.fails.length&&j!=S_&&j!=H)return;const q=proj(j.p),r=j.fails.length?Math.min(10,3.2+1.5*Math.sqrt(j.fails.length)):4;marks.push([j,q,r])});marks.sort((a,b)=>(a[0]==S_)-(b[0]==S_)||b[1][2]-a[1][2]);
 for(const[j,q,r]of marks){const w=W(j)||1,on=j==S_;g.beginPath();g.arc(q[0],q[1],on?r+1.5:r,0,7);g.fillStyle=j.fails.length?col(w):rgb_(fcl(j.floor));g.fill();g.lineWidth=on?3:1.5;g.strokeStyle=on?rgb_(C.ink):w>165?edge(w):'rgba(0,0,0,.6)';g.stroke()}
 for(const[j,q,r]of marks)if(!walk&&(j==S_||j==H)){const c=fcl(j.floor),n=j.name||''+j.k;g.font='700 14px Ubuntu,sans-serif';const w=g.measureText(n).width+14,x=clamp(q[0],w/2+4,vw-w/2-4),y=q[1]-r-20;g.fillStyle=rgb_(C.ink);g.fillRect(x-w/2-2,y-13,w+4,26);g.fillStyle=rgb_(c);g.fillRect(x-w/2,y-11,w,22);g.fillStyle=lumi(c)>140?'#111':'#fff';g.fillText(n,x,y+.5)}}
@@ -170,13 +178,14 @@ for(const[j,q,r]of marks)if(!walk&&(j==S_||j==H)){const c=fcl(j.floor),n=j.name|
 const atM=v=>{const r=cv.getBoundingClientRect();return[v.clientX-r.left,v.clientY-r.top]},
 // the closest marker, else the closest bit of the line
 hit_=(x,y)=>{let b=-1,m=1;for(const[j,q,r]of marks){const d=Math.hypot(x-q[0],y-q[1])/(r+5);if(d<m)m=d,b=J.indexOf(j)}if(b>=0)return b;let n=13,p=null;for(let i=1;i<line_.length;i++){const[s0,ax,ay]=line_[i-1],[s1,bx,by]=line_[i],dx=bx-ax,dy=by-ay,k=clamp(((x-ax)*dx+(y-ay)*dy)/((dx*dx+dy*dy)||1),0,1),d=Math.hypot(ax+dx*k-x,ay+dy*k-y);if(d<n)n=d,p=s0+(s1-s0)*k}
-if(p!=null)return near(p);if(!solid()&&B_)for(const j of shown()){const q=proj(j.p),d=Math.hypot(x-q[0],y-q[1])/(size*.6*B_.f/q[2]);if(d<1&&d<(m||1))m=d,b=J.indexOf(j)}return b};
-function hover(i){if(i!=hov){hov=i;cv.classList.toggle('on',i>=0);dirty()}}
+if(p!=null)return near(p);if(B_)for(const j of shown()){const q=proj(j.p),d=Math.hypot(x-q[0],y-q[1])/(size*.6*B_.f/q[2]);if(d<1&&d<(m||1))m=d,b=J.indexOf(j)}return b};
+const num_=(x,y)=>nums.find(n=>Math.abs(n[1]-x)<16&&Math.abs(n[2]-y)<12&&J.some(j=>j.floor==n[0]))?.[0]||0;
+function hover(i,n){cv.classList.toggle('on',i>=0||!!n);if(i!=hov){hov=i;dirty()}}
 let dr=null;
 cv.addEventListener('pointerdown',v=>{if(v.button>2)return;const[x,y]=atM(v);anim=null;dr={x,y,x0:x,y0:y,go:false,pan:v.button!=0||v.shiftKey||top2};cv.setPointerCapture(v.pointerId)});
-cv.addEventListener('pointermove',v=>{const[x,y]=atM(v);if(!dr)return hover(hit_(x,y));if(!dr.go){if(Math.hypot(x-dr.x0,y-dr.y0)<4)return;dr.go=true;hover(-1);cv.classList.add('dr');cam.moved=true}
+cv.addEventListener('pointermove',v=>{const[x,y]=atM(v);if(!dr)return hover(hit_(x,y),num_(x,y));if(!dr.go){if(Math.hypot(x-dr.x0,y-dr.y0)<4)return;dr.go=true;hover(-1);cv.classList.add('dr');cam.moved=true}
 if(dr.pan)shift(x-dr.x,y-dr.y);else{cam.yaw-=(x-dr.x)*.0075;cam.el=clamp(cam.el+(y-dr.y)*.006,-.5,1.55)}dr.x=x;dr.y=y;dirty()});
-const end_=v=>{const d=dr;dr=null;cv.classList.remove('dr');if(d&&!d.go&&v.type=='pointerup'&&v.button==0){const i=hit_(d.x0,d.y0);if(i>=0){choose(i,!walk);if(walk)go_(Math.max(0,J[i].at-.4))}}};cv.addEventListener('pointerup',end_);cv.addEventListener('pointercancel',end_);
+const end_=v=>{const d=dr;dr=null;cv.classList.remove('dr');if(d&&!d.go&&v.type=='pointerup'&&v.button==0){const i=hit_(d.x0,d.y0),n=num_(d.x0,d.y0);if(n)floor_(n);else if(i>=0){choose(i,!walk);if(walk)go_(Math.max(0,J[i].at-.4))}}};cv.addEventListener('pointerup',end_);cv.addEventListener('pointercancel',end_);
 cv.addEventListener('pointerleave',()=>hover(-1));cv.addEventListener('contextmenu',v=>v.preventDefault());cv.addEventListener('dblclick',v=>{const[x,y]=atM(v);if(hit_(x,y)<0)fit(1)});
 cv.addEventListener('wheel',v=>{v.preventDefault();const[x,y]=atM(v);zoom(Math.exp(-clamp(v.deltaY*(v.deltaMode?30:1),-240,240)*.0016),x,y);hover(-1)},{passive:false});
 cv.addEventListener('keydown',v=>{const k={'+':1.25,'=':1.25,'-':.8}[v.key];if(k&&!v.ctrlKey&&!v.metaKey){zoom(k);v.preventDefault()}});
@@ -217,7 +226,7 @@ function toSel(){const b=strip_.querySelector('[aria-pressed=true]');if(b){strip
 root.addEventListener('click',v=>{const b=v.target.closest('button');if(!b)return;const d=b.dataset;if(!Object.keys(d).some(k=>k.startsWith('mp')))return;v.stopPropagation();
 if(d.mpj){choose(+d.mpj,!walk);if(walk)go_(Math.max(0,J[sel].at-.4))}else if(d.mpfl)floor_(+d.mpfl);else if(d.mps)step(+d.mps);else if(d.mpworst){const w=worst(J);if(w>=0){if(!fl||J[w].floor==fl)choose(w);else{fl=J[w].floor;sel=-1;fit();choose(w)}}}
 else if(d.mptop){walkOff();top2=d.mptop=='1';fit();paint()}else if(d.mpreset)fit(1);else if(d.mpwalk)walk?play_():walkOn();else if(d.mpplay)play_();else if(d.mpwx)walkOff();else if(d.mpspd){spd=+d.mpspd;walkUI()}else if(d.mpat){frac=+d.mpat;panel.querySelector('#mpsl').value=frac;shot()}else if(d.mpname)name_(panel.querySelector('#mpnm').value);else if(d.mpf){stopHover();open(d.mpf,d.mpl.split(','))}else if(d.mpmore){more=true;paint()}
-else if(d.mpodd){const o=D.odd[+d.mpodd];choose(near((o.a+o.b)/2));box.scrollIntoView({block:'nearest'})}else if(d.mpt)slide(+d.mpt);else if(d.mpscan)window.mapScan?.(tw);else if(d.mpagain){bad='';paint()}});
+else if(d.mpodd){const o=D.odd[+d.mpodd];choose(near((o.a+o.b)/2));box.scrollIntoView({block:'nearest'})}else if(d.mpt)slide(+d.mpt);else if(d.mpscan)window.mapScan(tw);else if(d.mpsc)scDo(d.mpsc);else if(d.mpagain){bad='';paint()}});
 root.addEventListener('input',v=>{if(v.target.id=='mpws'){walk.on=false;clearTimeout(walk.h);go_(+v.target.value)}else if(v.target.id=='mpstop')stopF=v.target.checked;else if(v.target.id=='mpsl'){frac=+v.target.value;shot()}});
 root.addEventListener('keydown',v=>{if(v.target.id=='mpnm'&&v.key=='Enter'){name_(v.target.value);v.preventDefault()}});
 root.addEventListener('focusin',v=>{focus_=v.target});root.addEventListener('focusout',v=>{const x=v.target;setTimeout(()=>{if(focus_==x&&document.activeElement!=x)focus_=null})});
@@ -226,6 +235,37 @@ document.addEventListener('click',v=>{const b=view=='map'&&D&&root.isConnected&&
 // one picture at a time, and the newest one wins, so sliding never flickers or piles up
 let want='',getting=false;function shot(){const j=J[sel];if(!j)return;want=pic(frac??j.pic);if(getting)return;const i=panel.querySelector('.mpi');if(!i||i.getAttribute('src')==want)return;getting=true;const n=new Image(),u=want,end=ok=>{getting=false;const i=panel.querySelector('.mpi');if(i&&ok)i.src=u;if(want!=u)shot()};n.onload=()=>end(1);n.onerror=()=>end(0);n.src=u}
 function slide(d){const j=J[sel];frac=clamp(Math.round(((frac??j.pic)+d)*10)/10,...rng(j));panel.querySelector('#mpsl').value=frac;shot()}
+
+// -- scanning a tower: you fly through it once and it's built from that. Nobody has to
+const sc={open:false,tid:'',st:'',secs:0,err:'',t:0},file_=el('input');Object.assign(file_,{type:'file',accept:'video/*',hidden:true});
+const man=k=>`<g transform="scale(${k})"><rect x="-4" y="-16" width="8" height="7" fill="#f5cd50"/><rect x="-5" y="-9" width="10" height="9" fill="var(--good)"/><rect x="-9" y="-9" width="3.4" height="9" fill="#f5cd50"/><rect x="5.6" y="-9" width="3.4" height="9" fill="#f5cd50"/><path d="M-5 0h4.6v8h-4.6zM.4 0h4.6v8h-4.6z" fill="color-mix(in srgb,var(--good) 55%,#000)"/></g>`,
+pv_=h=>`<svg viewBox="0 0 200 112" aria-hidden="true">${h}</svg>`,go_s=(d,t)=>`<animateMotion dur="${t}s" repeatCount="indefinite" path="${d}" keyPoints="0;1;1" keyTimes="0;.86;1" calcMode="linear"/>`,
+curl=(i,n)=>{let d='';for(const e_=n;i<=e_;i++){const a=i/96*Math.PI*6;d+=(d?'L':'M')+(100+28*Math.sin(a)).toFixed(1)+' '+(88-i/96*62+8*Math.cos(a)).toFixed(1)}return d},spiral=curl(0,96),
+see=(x,y)=>`<path d="M${x} ${y}l-30 -62h60z" fill="var(--gl)"`,top_=(x,y)=>`<rect x="${x-9}" y="${y-4}" width="18" height="8" fill="var(--good)"/><circle cx="${x}" cy="${y}" r="5" fill="#f5cd50"/>`,
+// each picture is the same few shapes: the tower, you, and where you go
+pics=ti=>[pv_(`<path class="xl" d="M14 98H186"/><g transform="translate(54 90)">${man(1.5)}<animateTransform attributeName="transform" type="translate" dur="4s" repeatCount="indefinite" values="44 90;156 90;156 90;44 90;44 90" keyTimes="0;.42;.5;.92;1"/></g><rect class="xw" x="84" y="16" width="32" height="82" opacity=".72"/><path class="xl" d="M84 16h32v82H84z"/>`),
+ti?pv_(`<path class="xw" d="M14 92h26v8H14zM54 84h22v8H54zM92 88h22v8H92zM130 76h22v8h-22zM166 68h24v8h-24z"/><path class="xd" d="M18 62L62 56L104 58L142 46L182 38"/><g>${man(1)}${go_s('M18 62L62 56L104 58L142 46L182 38',6)}</g>`)
+:pv_(`<path class="xw" d="M56 6h6v100h-6zM138 6h6v100h-6z"/><path class="xl" d="M62 105H138M62 72H74M126 72H138M62 39H74M126 39H138"/>${[0,1,2,3,4,5,6].map(k=>`<path class="xd" d="${curl(Math.max(0,k*16-8),Math.min(96,k*16+8))}"${k%2?' opacity=".4"':''}/>`).join('')}<g>${man(.95)}${go_s(spiral,8)}</g>`),
+ti?pv_(`<path class="xw" d="M12 18h24v16H12zM54 26h22v16H54zM94 16h24v16H94zM134 24h22v16h-22zM172 16h20v16h-20z"/><g>${see(58,94)} opacity=".2"/>${see(80,94)} opacity=".42"/>${top_(80,94)}<animateTransform attributeName="transform" type="translate" dur="6s" repeatCount="indefinite" values="-44 0;84 0;84 0" keyTimes="0;.88;1"/></g>`)
+:pv_(`<path class="xw" d="M46 2h108v108H46zM52 8v96h96V8z" fill-rule="evenodd"/><path class="xw" d="M90 46h20v20H90zM68 30h12v12H68zM122 32h12v12h-12zM70 74h12v12H70zM120 76h12v12h-12z"/><g>${see(100,96)} opacity=".2" transform="rotate(-32 100 56)"/>${see(100,96)} opacity=".42"/>${top_(100,96)}<animateTransform attributeName="transform" type="rotate" dur="12s" repeatCount="indefinite" from="0 100 56" to="360 100 56"/></g>`),
+ti?pv_(`<path class="xw" d="M10 88h26v8H10zM54 80h24v8H54zM96 72h24v8H96z"/><rect class="xk" x="140" y="62" width="48" height="10"/><path class="xd" d="M24 62L164 48"/><g>${man(1.2)}${go_s('M24 62L164 48',4)}</g>`)
+:pv_(`<path class="xw" d="M62 46h6v64h-6zM132 46h6v64h-6z"/><path class="xl" d="M68 78H84M116 78H132"/><path class="xk" d="M56 38h34v9H56zM110 38h34v9h-34z"/><path class="xd" d="M100 96V26"/><g>${man(1.2)}${go_s('M100 100V26',4)}</g>`)],
+words_=ti=>['Turn on noclip or practice',ti?'Fly slowly along the whole obby':'Fly up slowly in a spiral, close to the walls',`Look at ${ti?'the jumps':'the middle'}. Turn slowly, so you still see part of what you just saw`,`Finish at the ${ti?'end':'top'}, then press Stop`];
+function scUI(){const L=live?.scan;if(L?.going&&Date.now()-sc.t>3500||L?.going&&sc.st=='wait'){if(!sc.open)sc.tid=L.tower||tw;sc.open=true;sc.st='on';sc.secs=L.secs||0;sc.err=''}else if(sc.st=='on'&&!L?.going){sc.st='done'}else if(sc.st=='wait'&&Date.now()-sc.t>8e3){sc.st='';sc.err="The scan didn't start. Open Roblox and try again."}
+scan_.hidden=!sc.open||!D||dTw!=tw;if(!sc.open)return;if(sc.st!='on'&&sc.st!='wait'&&sc.st!='up'&&sc.tid!=tw){sc.tid=tw;sc.st=sc.err=''}const t=S.towers[sc.tid],ti=!!t&&isT(t),on=sc.st=='on',ok=/^good/i.test(L?.hint||'');scan_.classList.toggle('on',on);
+if(set(scan_,`<div class="row"><h3>Scan ${e(t?.name||'this')}</h3><span class="sp"></span><button data-mpsc="x">Close</button></div><p class="sub">You don't have to do this. It gets the height${ti?' and direction':', direction and walls'} right.</p><ol class="mpxs">${pics(ti).map((p,i)=>`<li>${p}<b>${i+1}</b><span>${words_(ti)[i]}</span></li>`).join('')}</ol><div class="mpxr" aria-live="off"></div>`)&&matchMedia('(prefers-reduced-motion:reduce)').matches)scan_.querySelectorAll('svg').forEach(x=>{x.setCurrentTime(1.4);x.pauseAnimations();x._p=true});
+// nothing moves on this page while you're flying, that's for the game
+scan_.querySelectorAll('svg').forEach(x=>{const p=on||sc.st=='wait';if(!x._p&&p!=x.animationsPaused())p?x.pauseAnimations():x.unpauseAnimations()});scan_.querySelector('[data-mpsc=x]').hidden=on||sc.st=='wait'||sc.st=='up';
+const later="<small>It gets done while you're not playing.</small>";set(scan_.querySelector('.mpxr'),on?`<button data-mpsc="stop" class="go">Stop</button><span class="t">${mm(sc.secs)}</span><span class="h${ok?' ok':''}">${e(L.hint||'')}</span><span class="sp"></span>${later}`
+:sc.st=='wait'?'<button class="go" disabled>Starting</button>':sc.st=='up'?'<span>Copying the video over</span>'
+:`${sc.st=='done'?`<b>Scanned ${mm(sc.secs)}.</b>${later}<span class="sp"></span>`:sc.st=='got'?`<b>Got the video.</b>${later}<span class="sp"></span>`:''}<button data-mpsc="go"${sc.st?'':' class="go"'}>${sc.st?'Scan again':'Start scan'}</button><button data-mpsc="file">Use a video</button>${sc.err?`<span class="err">${e(sc.err)}</span>`:sc.st?'':`<span class="sp"></span>${later}`}`)}
+const notYet=m=>!m||/make sense|JSON|Expecting|fetch|codec|utf/i.test(m)?"That didn't work. This version might not have scanning yet.":m;
+async function scDo(k){if(k=='x'){sc.open=false;sc.st=sc.err='';return paint()}if(k=='file')return file_.click();sc.err='';sc.t=Date.now();
+if(k=='go'){sc.st='wait';sc.secs=0;scUI();try{await api('/api/scan/start',{tower:sc.tid})}catch(x){sc.st='';sc.err=notYet(x.message)}}
+else{sc.st='done';scUI();try{await api('/api/scan/stop',{})}catch(x){sc.err=notYet(x.message);sc.t=0}}scUI()}
+file_.addEventListener('change',async()=>{const f=file_.files[0];file_.value='';if(!f)return;sc.st='up';sc.err='';scUI();try{const r=await fetch(`/api/scan/file?name=${encodeURIComponent(f.name)}&tower=${encodeURIComponent(sc.tid)}`,{method:'POST',headers:{'X-Obby':'1'},body:f}),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error);sc.st='got';geoAt=0}catch(x){sc.st='';sc.err=notYet(x.message)}scUI()});
+window.mapScan=tid=>{sc.open=true;if(sc.st!='on')sc.tid=tid||tw;if(view!='map')go('map');paint();scan_.scrollIntoView({block:'nearest'})};
+setInterval(()=>{if(view!='map'||document.hidden||!root.isConnected||!D)return;if(live?.scan?.going||sc.open)scUI();if(live?.status!='tracking')getGeo()},1000);
 
 // -- the page around it
 const rng=j=>[Math.max(0,Math.min(j.a,j.pic,j.at-.7)),Math.max(j.b,j.pic,j.at+.9)];
@@ -247,7 +287,7 @@ set(msg,ok?'':bad?`<div class="ask"><span>The map couldn't be loaded.</span><spa
 sync();const F_=floors(),cnt=L=>L.reduce((a,j)=>a+j.fails.length,0),n_=n=>n?pl(n,'fail'):'No fails';pick_.hidden=F_.length<2;
 set(pick_,F_.length<2?'':`<button data-mpfl="0" aria-pressed="${!fl}" style="--c:var(--pl);--i:var(--ink)"><b>Whole ${isT(t)?'obby':'tower'}</b><small>${n_(cnt(J))}</small></button>`+F_.map(f=>{const c=hexOf(t,f.n);return `<button data-mpfl="${f.n}" aria-pressed="${fl==f.n}" style="--c:${c};--i:${inkOn(c)}"><b>${e(fn(t,f.n))}</b><small>${n_(cnt(J.filter(j=>j.floor==f.n)))}</small></button>`}).join(''));
 set(tools,`<div class="tabs" role="group" aria-label="View">${[[0,'3D'],[1,'From above']].map(([k,l])=>`<button data-mptop="${k}" aria-pressed="${top2==!!k}">${l}</button>`).join('')}</div><button data-mpreset="1">Reset</button>`);
-getGeo();set(note,solid()||!J.length?'':`<span>This isn't built in 3D yet.</span>${typeof window.mapScan=='function'?'<button data-mpscan="1">Scan it</button>':''}`);note.hidden=!note._h;
+getGeo();const w_=prog?.waiting|0,d_=prog?.done|0;set(note,!J.length?'':`${w_?`<span>${d_?`${d_} of ${pl(d_+w_,'recording')} used.`:`${pl(w_,'recording')} waiting.`} ${d_?'The rest gets':w_==1?'It gets':'They get'} done while you're not playing.</span>`:''}<span class="sp"></span>${sc.open||!S.scans?'':`<button data-mpscan="1">${solid()?'Scan again':'Scan it'}</button>`}`);scUI();note.hidden=!note._h;
 cv.setAttribute('aria-label',`Map of ${fl?fn(t,fl):t.name}. ${J[sel]?jf(J[sel])+' is selected. ':''}Left and right arrows go through the jumps`);
 const x=sx;if(set(strip_,strips()))strip_.scrollLeft=x;if(x==-1){toSel()}const ni=document.activeElement?.id=='mpnm'?document.activeElement:null,nv=ni?.value;if(set(panel,side())){capP(panel);if(ni){const n=panel.querySelector('#mpnm');if(n&&ni._j==sel)n.value=nv;n?.focus({preventScroll:true})}}const nn=panel.querySelector('#mpnm');if(nn)nn._j=sel;
 glitch.hidden=!D.odd.length;set(glitch,D.odd.length?`<h3>Might be a glitch</h3>${D.odd.map((o,i)=>{const j=J[near((o.a+o.b)/2)];return `<button data-mpodd="${i}"><span>${[o.a,o.b].map(p=>{const u=pic(p);return `<img alt="" ${seenP.has(u)?'src':'data-src'}="${u}">`}).join('')}</span><span>${j?`<b>${e(jf(j))}</b>`:''}${e(o.text)}<br><small>${upw(o.a)}</small></span></button>`}).join('')}`:'');

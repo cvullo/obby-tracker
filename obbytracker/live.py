@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import desktop, keys, practice, tiered, tracker, vision, ways
+from . import desktop, fps as speed, keys, practice, tiered, tracker, vision, ways
 from .audio import Sound
 from .store import ffmpeg, floor_colors, mbps, FLAGS
 
@@ -37,6 +37,14 @@ class Windows:
 
     def source(self, win, width, height, fps):
         return ["-filter_complex"], f"gfxcapture=hwnd={win['id']}:max_framerate={fps}:capture_cursor=0:display_border=0:width={width}:height={height}:resize_mode=scale", True
+
+    def hz(self, win):
+        """How many pictures a second the screen that window is on can show, or None"""
+        c, w, u = self.c, self.w, self.u; u.MonitorFromWindow.restype = w.HMONITOR; u.MonitorFromWindow.argtypes = [w.HWND, w.DWORD]; u.GetMonitorInfoW.argtypes = [w.HMONITOR, c.c_void_p]; u.EnumDisplaySettingsW.argtypes = [w.LPCWSTR, w.DWORD, c.c_void_p]
+        m = c.create_string_buffer(104); c.c_uint32.from_buffer(m, 0).value = 104
+        if not u.GetMonitorInfoW(u.MonitorFromWindow(win["id"], 2), m): return None
+        d = c.create_string_buffer(220); c.c_uint16.from_buffer(d, 68).value = 220
+        v = c.c_uint32.from_buffer(d, 184).value if u.EnumDisplaySettingsW(c.wstring_at(c.addressof(m) + 40), 0xFFFFFFFF, d) else 0; return v if v > 1 else None
 
 
 class Feed:
@@ -124,7 +132,7 @@ class Live:
         self.S, self.finder = store, finder
         self.status, self.error, self.focused = "starting", None, False; self.keys = None; self.watch = 0; self.back = False; self.B = None
         self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(scale=store.db.get("ui", 1)); self.stop = False
-        self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.tw = tiered.Watch(self); self.clear()
+        self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.tw = tiered.Watch(self); self.fps = speed.Meter(self.say); self.told = self.hz = self.thumb = None; self.clear()
         self.school = os.path.join(store.root, "lesson"); self.saving = threading.Lock()
         self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
         self.logf = os.path.join(store.root, "live_log.txt")
@@ -232,7 +240,7 @@ class Live:
                     if not self.win:
                         if self.run and (not S.settings["live"] or self.last and now - self.last[0] > 8): self.finish("left" if S.settings["live"] else "cut")
                         self.practice_over(); self.mode = vision.Mode(); self.tw.over(); self.tw.pick = None
-                        self.shut()
+                        self.shut(); self.fps.reset()
                         self.status = "closed" if S.settings["live"] else "off"
                     elif self.feed and (self.feed.dead or (not self.win["minimized"] and self.win["w"] > 300 and (self.feed.size != (self.win["id"], self.win["w"], self.win["h"]) or not self.clips and self.cfg != cfg))):
                         if self.feed.dead and self.recorder(): fails = 0
@@ -255,7 +263,7 @@ class Live:
                 if self.lay.seen == 5 and abs(self.lay.scale - S.db.get("ui", 1)) > .004:
                     self.say("the game's text is", round(self.lay.scale, 3), "times as big, window", self.win)
                     with S.lock: S.db["ui"] = self.lay.scale; S.save()
-                self.view(x[0], f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
+                self.view(x[0], f); self.speed(x, f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
                 if len(self.cost) == 300: c = sorted(self.cost); self.say(f"cost per picture: usual {c[150]*1000:.0f} ms, worst {c[-1]*1000:.0f} ms, skipped {self.feed.lost}"); self.cost.clear()
         finally:
             self.tw.over("cut"); self.practice_over(); self.sound.close()
@@ -279,6 +287,19 @@ class Live:
             f.close(); setattr(self, name, None); f = None
         if want and not f and self.bad[name] < 4 and now >= self.wait[name]:
             setattr(self, name, Feed(self.finder, self.win, self.encoder, h, fps, rate, keep)); self.say(name, "capture on", h, fps)
+
+    # -- how many FPS the game runs at
+    def speed(self, x, f):
+        t, M = x[0], self.fps; th = f["feat"].thumb; same = float(th @ self.thumb) if self.thumb is not None else 1.0; self.thumb = th; go = f.get("go")
+        if not self.focused or M.off and not isinstance(f["timer"], float): return
+        try:
+            if isinstance(f["timer"], float): return M.picture(t, x[1], self.lay.scale)
+            if self.tw.rest is None: return                  # it only matters in tiereds, and in towers it's written on the screen
+            if t >= M.next and getattr(self.finder, "hz", None): self.hz = self.finder.hz(self.win)
+            M.tend(t, self.finder, self.win, self.hz, same < .995 and go is not False)
+            if M.steady and M.how == "counted" and self.tw.tid and self.sid and self.told != (self.sid, M.sure):
+                self.told = (self.sid, M.sure); self.say("fps version", M.sure, "for", self.sid); self.tw.version(M.sure)
+        except Exception as e: M.off = "failed"; self.say("fps off", repr(e))       # never worth losing a picture over
 
     # -- following
     def me(self):
