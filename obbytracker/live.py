@@ -753,6 +753,7 @@ class Live:
         if tid not in S.db["towers"]: return
         if j.get("skip"): return self.say("didn't learn from", rid, j["skip"])
         r = tracker.Route.load(new); r.guide = S.route(tid).guide
+        if S.is_tiered(tid): r.off = S.route(tid).off       # what it has seen of the start so far
         with S.lock:
             S.routes[tid] = r; S.save_route(tid)
             for q, f in (self.prac or {}).get("learn", []) if (self.prac or {}).get("tower") == tid else (): r.own.put(q, f)

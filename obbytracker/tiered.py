@@ -8,6 +8,7 @@ from . import tracker
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiered.json"), encoding="utf8") as _f: LIST = json.load(_f)
 BEGIN = 3.0             # everything up to here is the beginning: walking to the first jump, or a checkpoint on it
+HOP = .6                # the first jump is this far in. Having got there and then standing at the start again means you fell
 DROP = 2.0              # losing less than this could just as well be a view that looks like one a bit lower
 GOT = 1.5               # a try has to get this far to be one
 SPAN = 4.0              # matches from the last few seconds have to agree with each other
@@ -83,15 +84,26 @@ class Climb:
         if a is None or t - a[0] > 60:                   # where are you to begin with?
             if n >= 3: self.hits += n; self.arrive(g, None)
             return
+        if q <= .9 and self.run and self.again(t): return
         if q <= a[1] + 2.2 * (t - a[0]) + 1.5 and q >= self.peak() - DROP:
             if a[1] - q > 1.2 and n < 3: return
-            self.fill(a, (t, q)); self.at = (t, q); self.hits += 1; return self.onward(t, q, n)
+            self.fill(a, (t, q), n >= 3 and self.firm(a)); self.at = (t, q); self.hits += 1; return self.onward(t, q, n)
         if q > a[1]:                                     # further than you could have climbed
             old = [x for x in self.raw if x[0] >= g[0][0] and agree(a, x)]
             if n >= 6 and long >= 1.0 and not old: self.jumped(a, g)
             return
         deep = self.peak() - g[0][1]; still = [x for x in self.raw if x[0] > g[0][0] and x[1] > self.peak() - DROP and agree(a, x)]      # still seen where you were
         if not still and (n >= 4 and long >= .55 and deep >= 4 or n >= 6 and long >= 1.0 or n >= 3 and long >= .4 and g[0][1] <= BEGIN): self.fell(g)      # the beginning is where a fall usually takes you
+
+    def again(self, t):
+        """Did you fall on one of the first jumps? That's so little climbing that the rules for other falls don't see it. You were further along, out of sight for a moment, and then you set off from the start again"""
+        r = self.run; p = r["peak"][1]; L = [x for x in self.raw if x[1] <= .9 and t - x[0] < 1.8]; up = [x[0] for x in self.raw if x[1] > L[0][1] + HOP - .1 and x[0] < L[0][0]] + [x[0] for x in r["K"] if x[1] > L[0][1] + HOP - .1 and x[0] < L[0][0]]
+        if len(L) < 2 or L[0][1] > .5 or p - L[0][1] < HOP or not up or L[0][0] - max(up) < .8 or any(x[1] > .9 for x in self.raw if x[0] > L[0][0]): return False
+        r["K"] = [x for x in r["K"] if x[0] < L[0][0]] or r["K"][:1]
+        if not r["on"]:
+            r["on"] = True
+            if r["real"]: self.out.append(("start", r["t0"], r["first"]))
+        self.fell([x[:2] for x in L]); return True
 
     def peak(self): return self.run["peak"][1] if self.run else self.at[1] if self.at else 0.0
 
@@ -101,8 +113,21 @@ class Climb:
         t, q = g[0]; early = was is None and BEGIN < q <= 6        # the first thing it recognized is just past the beginning, so you probably came from there
         r = dict(id=uuid.uuid4().hex[:8], real=early or self.at_begin(t, q, was), t0=t, first=q, peak=(t, q), K=list(g), doubt={"begin"} if early else set(), falls=[], on=False, last=g[-1])
         if r["real"] and was is not None: self.learned += [(max(0.0, q - (t - f["t"])), f["feat"], f.get("jpg") or b"") for f in self.blank if t - q - .3 < f["t"] < t]      # what it looked like on the way there from the beginning
+        if r["real"] and was is not None: self.spot(t, q)
         self.run = r; self.at = g[-1]; self.blank = []
         for x in g: self.onward(x[0], x[1], 3, False)
+
+    def spot(self, t, q):
+        """What you see between coming back and the first place it knows: where you stand at the start. Falling looks different every time, so only
+        what was there on two occasions is believed. These places are before 0"""
+        o = self.route.off; new = [(q - (t - f["t"]), f["feat"], f.get("jpg") or b"") for f in self.blank if -1.5 < q - (t - f["t"]) < 0]; old = []
+        for p, f, j in new:
+            i, s = o.find(f, None, 8)
+            if i is not None and s >= tracker.SURE: self.learned.append((p, f, j)); old.append(i)
+        self.learned += [(o.pos[i], o.feats[i], o.jpgs[i]) for i in set(old)]
+        for p, f, j in new: o.put(p, f, j)
+        if len(o) > 240:
+            v = tracker.Views(); [v.put(*x) for x in list(zip(o.pos, o.feats, o.jpgs))[-160:]]; self.route.off = v
 
     def at_begin(self, t, q, was):
         """Is this the beginning? Recognized a little late you could already be past it"""
@@ -115,7 +140,7 @@ class Climb:
         if r["on"] and gap > BLIND and r["real"] and q < self.end_at + 9 and self.moved_since(r["last"][0]) > BLIND: r["doubt"].add("blind")
         if add: r["K"].append((t, q))
         r["last"] = (t, q)
-        if q > r["peak"][1]: r["peak"] = (t, q)
+        if q > r["peak"][1] and (n >= 2 or q < r["peak"][1] + .5): r["peak"] = (t, q)       # one picture on its own could be a mix-up
         if not r["on"] and r["peak"][1] - r["first"] >= GOT:
             r["on"] = True; a, b = next(((a, b) for a, b in r["K"] if b - r["first"] >= .6), (t, q)); r["t0"] = max(r["t0"], a - (b - r["first"]) - .2); r["act"] = self.moved      # standing around before it doesn't count
             if r["real"]: self.out.append(("start", r["t0"], r["first"]))
@@ -176,10 +201,14 @@ class Climb:
                          "line": [[round(x - a, 1), round(y, 1)] for x, y in K[::max(1, len(K) // 150)] if x >= a - .1], "falls": [[round(x[0] - a, 1), round(x[1], 1), round(x[2], 1), *x[3:]] for x in r["falls"]], "clips": []}))
 
     # -- getting better at it
-    def fill(self, a, b):
+    def firm(self, a):
+        """Did other matches around then agree with that one?"""
+        return sum(agree(x, a) if x[0] <= a[0] else agree(a, x) for x in self.raw if x[0] <= a[0] + .01) >= 3
+
+    def fill(self, a, b, sure=True):
         """Views it didn't know between two places it did, with a normal climb in between: that's how those places look too"""
         dt, dq = b[0] - a[0], b[1] - a[1]
-        if self.blank and dt <= 8 and dq >= .3 and .3 < dq / dt < 2: self.learned += [(a[1] + (f["t"] - a[0]) * dq / dt, f["feat"], f.get("jpg") or b"") for f in self.blank if a[0] < f["t"] < b[0]]
+        if sure and self.blank and dt <= 4 and dq >= .3 and .4 < dq / dt < 1.8: self.learned += [(a[1] + (f["t"] - a[0]) * dq / dt, f["feat"], f.get("jpg") or b"") for f in self.blank if a[0] < f["t"] < b[0]]
         self.blank = []
 
     def known(self, tail=None):
