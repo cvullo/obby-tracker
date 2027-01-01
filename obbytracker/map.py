@@ -1,17 +1,15 @@
 """The map: turns what was learned about a tower into a shape you can look at and a list of its jumps, with your fails on them.
 
-The way you walked comes from your own keys and camera turns (16 studs a second, in the direction you pressed). Where nobody pressed
-anything, the turning comes from how the learned pictures line up and it's assumed you walked forward. Nothing on the screen says how
-high you are, so the height is made up: a bit more with every jump."""
-import bisect, glob, os, threading
+The way you walked comes from your own keys and camera turns (16 studs a second, in the direction you pressed), and where nobody pressed
+anything from the learned pictures, see shaft.py. Nothing on the screen says how high you are, so every floor of a tower is taken as equally high."""
+import bisect, glob, os, threading, zlib
 import cv2, numpy as np
-from . import brain, guess
+from . import brain, guess, shaft
 from .guess import HZ, W, A, S as BACK, D, SPACE
 from .vision import _near, similarity
 
 CELL = .2               # seconds of route per step
 SPEED = 16.0            # studs a second
-RISE = 1.6              # studs up per jump
 FOCAL = 540 / np.tan(np.radians(35)) / 2; MID = 410, 225; TILTS = np.radians([-80, -65, -45, -20])      # of the learned 740x375 views, and how far down you could be looking
 HOP = .6                # jump to jump while space is held
 AHEAD = .45             # a jump starts this long before its take-off
@@ -91,7 +89,7 @@ def smooth(x, s):
 
 
 # -- the shape and the jumps. Only depends on the learned views, the recordings and the floors
-def shape(V, P, starts, known_turns):
+def shape(V, P, starts, known_turns, read=False):
     """V: [(position, Feat, picture or nothing)] in order, P: passes -> dict(L, turn, move and src per step, jumps = [a, b, at, sure])"""
     L = max(V[-1][0], .5); n = int(np.ceil(L / CELL)) + 1; c = np.arange(n); turn = np.zeros(n); move = np.zeros((n, 2)); src = np.zeros(n, int)       # 0 nothing, 1 turns only, 2 keys too
     for lvl, Q in ((2, [p for p in P if p.keys]), (1, [p for p in P if not p.keys])):
@@ -102,7 +100,7 @@ def shape(V, P, starts, known_turns):
             j = min(n, int((p.b - .4) / CELL)); q = c[i:max(j, i + 1)]; q = q[src[q] == 0]; t, xy = p.steps(q); turn[q] = t; src[q] = lvl; i = max(j, i + 1)
             if xy: move[q] = np.stack(xy, 1)
     full = src == 2; pace = float(np.clip(np.hypot(*move[full].T).mean(), 1.6, 2.8)) if full.sum() > 50 else 2.2; move[~full] = pace, 0
-    if (src == 0).any():                                 # no recording: line up the pictures
+    if (src == 0).any() and not read:                    # no recording, and the pictures haven't been looked at closely yet: roughly line them up
         G = []
         for p, f, _ in V:
             if src[min(n - 1, int(p / CELL))] == 0 and (not G or p - G[-1][0] >= .24): G.append((p, f))
@@ -149,15 +147,19 @@ def jumps(L, P, src, starts):
     return out
 
 
-def path(G, tower):
-    """Adds the steps up. Small mistakes in the turning add up too, so it's gently pulled back to the middle: a tower goes round and round inside its walls"""
-    n = len(G["turn"]); h = np.radians(90 + np.concatenate([[0], np.cumsum(G["turn"])[:-1]])); m = G["move"]; c, s = np.cos(h), np.sin(h)
-    xy = np.cumsum(np.stack([m[:, 0] * c - m[:, 1] * s, m[:, 0] * s + m[:, 1] * c], 1), 0); xy = xy - smooth(xy, (12 if tower else 20) / CELL) * (1 if tower else .85)
-    z = np.zeros(n)
-    for a, b, at, sure in G["jumps"]:
-        k = 1 if sure else max(1, (b - a) / 1.25); i, j = int(at / CELL), int((at + .5 if sure else b) / CELL); z[min(i, n - 1):max(i + 1, j)] += RISE * k / max(1, j - i)
-    p = np.column_stack([xy, np.cumsum(z)]); p = smooth(p, 1.5); p -= p[0]; i = np.arange(0, n, 2); i = i if i[-1] == n - 1 else np.append(i, n - 1)
-    return [[round(min(float(k) * CELL, G["L"]), 2), *(round(float(v), 1) + 0.0 for v in p[k])] for k in i]
+def path(G, X, floors, count, tower, pics, links):
+    """floors: [(start, number)] of a tower, count: how many it has -> (the way you go, the walls around it or None)"""
+    L = G["L"]; marks = []
+    if tower:
+        T = shaft.TALL; F = [(a, n) for a, n in floors if a < L - .3] or [(0.0, 1)]; marks = [(max(0.0, a), (n - 1) * T) for a, n in F]; a, n = F[-1]
+        if n >= count: end = n * T
+        else: one = a / (n - 1) if n > 1 else 60.0; end = (n - 1 + min(count - n + 1, max(.1, (L - a) / one))) * T      # not all of it is marked: as if the rest went as fast
+        marks = sorted({max(0.0, a): h for a, h in marks}.items()); marks = [(0.0, 0.0)] * (marks[0][0] > .3) + marks + [(L, end)]
+    P, W, _ = shaft.solve(L, G, X, marks, tower, pics, links, CELL); i = np.arange(0, int(L / .2) + 2) * .2; i = np.append(i[i < L - .05], L); p = np.stack([np.interp(i, P, W[:, k]) for k in range(3)], 1); p = smooth(p, 1.5)
+    if tower: p[:, :2] = np.clip(p[:, :2], -shaft.HALF, shaft.HALF)
+    o = p[0].copy(); p = p - o; k = np.arange(0, len(i), 2); k = k if k[-1] == len(i) - 1 else np.append(k, len(i) - 1); frame = None
+    if tower: w = shaft.HALF + 1.5; lo = np.array([marks[0][1]] + [h for _, h in marks[1:]]) - o[2]; frame = {**{n: round(float(v), 1) for n, v in zip(("x0", "z0", "x1", "z1"), (-w - o[0], -w - o[1], w - o[0], w - o[1]))}, "floors": [[round(float(a), 1) + 0.0, round(float(b), 1)] for a, b in zip(lo, lo[1:])]}
+    return [[round(float(i[j]), 2), *(round(float(v), 1) + 0.0 for v in p[j])] for j in k], frame
 
 
 def spans(ok, L):
@@ -328,26 +330,30 @@ def count(xs):
     return sorted(([k, v] for k, v in c.items()), key=lambda x: -x[1])
 
 
-def build(S, tid):
+def build(S, tid, read=True):
+    """read: may it start looking at pictures it hasn't seen yet, in its own program? The next call after that has the better path"""
     with S.lock:
         tw = S.db["towers"][tid]; r = S.route(tid); tiered = tw.get("game") == "tiered"; m = max(len(r.own), len(r.guide))
         F = sorted((f["start"], f["n"]) for f in tw["floors"] if f["start"] is not None); names = {n: S.stage(tw, n) for _, n in F}
         h = S.home(tid); G_ = S.group(tid)               # the way you move through it is the same in all that share the map
         ids = [x["id"] for x in S.db["runs"].values() if x["tower"] in G_] + sorted({x["prac"] for x in S.db["pruns"].values() if x["tower"] in G_})
         rec = tuple((p, os.path.getmtime(p)) for i in ids for e in ("_*.npz", ".json") for p in sorted(glob.glob(os.path.join(S.root, "moves", glob.escape(i) + e))) if ".tmp" not in p and os.path.exists(p))
-        key = (id(r), len(r.own), len(r.guide), len(r.links), round(r.length, 2), tuple(F), rec); full = (key, S.version); old = _done.get((S.root, tid))
+        key = (id(r), len(r.own), len(r.guide), len(r.links), round(r.length, 2), tuple(F), rec, os.path.getmtime(shaft.name(S.root, h)) if os.path.exists(shaft.name(S.root, h)) else 0); was = _shape.get((S.root, h))
+        if was and was[0][:-1] == key[:-1] and shaft.reading(h): key = was[0]      # halfway through the pictures isn't worth working it all out again
+        full = (key, S.version); old = _done.get((S.root, tid))
         if old and old[0] == full: return old[1]
         V = views(r) if m else []; X = shown(r) if m else []; top = S.tops().get(tid); called = sorted((float(x["at"]), str(x["name"])) for x in tw.get("jump_names") or [] if x.get("at") is not None and x.get("name"))
-    out = dict(tower=tid, top=top, floors=[], path=[], path_from=None, known=[], jumps=[], odd=[])
+    out = dict(tower=tid, top=top, floors=[], path=[], path_from=None, frame=None, reading=False, known=[], jumps=[], odd=[])
     starts = [s for s, _ in F]; num = lambda p: F[max(0, bisect.bisect_right(starts, p + 1e-6) - 1)][1] if F else 1
     if not V: out["floors"] = [dict(n=n, a=round(a, 1), b=round(b, 1)) for (a, n), b in zip(F, starts[1:])]; return out
     with _busy:                                          # two pages asking at once would do all of it twice
         have = _shape.get((S.root, h))
         if not have or have[0] != key:
             if len(_turns) > 40000: _turns.clear()
-            G = shape(V, passes(S.root, ids), starts, _turns); title = lambda p: names.get(num(p)) or f"Floor {num(p)}"
-            G["path"] = path(G, not tiered); G["odd"] = odd(V, starts, title, 1 if tiered else 3.5); G["pics"] = choose(G["jumps"], X); G["r"] = r      # keeps the route, so its id can't be given to another one
+            pics, links = shaft.load(S.root, h); C = [(p, zlib.crc32(j)) for p, j in X]; new = sum(c not in pics for _, c in C); G = shape(V, passes(S.root, ids), starts, _turns, new < .3 * len(C)); G["new"] = new; title = lambda p: names.get(num(p)) or f"Floor {num(p)}"
+            G["path"], G["frame"] = path(G, C, F, len(tw["floors"]), not tiered, pics, links); G["odd"] = odd(V, starts, title, 1 if tiered else 3.5); G["pics"] = choose(G["jumps"], X); G["r"] = r      # keeps the route, so its id can't be given to another one
             have = _shape[S.root, h] = (key, G)
+    if read and have[1]["new"]: shaft.start(S, h)
     G = have[1]; L = G["L"]; src = G["src"]
     with S.lock:
         old = S.version; fails = [f for f in S.fails_view() if f["tower"] == tid and not f["hidden"]]
@@ -368,7 +374,7 @@ def build(S, tid):
                                  guesses=count(f["guess"][0][0] for f in H if not reasons[f["id"]] and f.get("guess")), reached=max(int(got[i]), int(past[i]) + no), made=int(past[i]),
                                  views=int(np.searchsorted(P, b if i + 1 < len(J) else b + 1) - np.searchsorted(P, a))))
     out["floors"] = [dict(n=n, a=round(a, 1), b=round(b, 1)) for (a, n), b in zip(F, starts[1:] + [max(L, starts[-1] if F else 0)])]
-    out["path"] = G["path"]; out["known"] = spans(src == 2, L); out["path_from"] = "moves" if (src == 2).mean() > .9 else "guess"
+    out["path"], out["frame"], out["reading"] = G["path"], G["frame"], G["new"] > 0; out["known"] = spans(src == 2, L); out["path_from"] = "moves" if (src == 2).mean() > .9 else "guess"
     for w in wrong:
         like = w.get("like"); n = w.get("floor")
         text = f"This is on {names.get(n, f'Floor {n}')} but it looks like {names.get(like, f'Floor {like}')}." if like else "A run matched this before you could have been here. Something learned here could be wrong."

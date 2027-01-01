@@ -1,7 +1,7 @@
 """Local-only web server for the window. Listens on this computer and nowhere else."""
 import base64, json, os, re, shutil, sys, threading, time, traceback, urllib.parse as up, uuid, webbrowser, subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import audio, badges, brain, desktop, map as maps, tiered, updater, vision
+from . import audio, badges, brain, desktop, map as maps, shaft, tiered, updater, vision
 from .live import Live
 from .store import Store, REASONS, DEFAULTS, QUALITY, FLAGS, ffmpeg
 
@@ -704,7 +704,7 @@ def main(root=None, port=PORT, window=True, screen=None):
                     S.save()
         threading.Thread(target=older, daemon=True).start()
         threading.Thread(target=U.loop, args=(lambda: S.settings["auto_update"], lambda: not L.busy and not job["busy"]), daemon=True).start()
-        L.begin(); threading.Thread(target=B.loop, args=(lambda: [badges.TEA[k]["name"] for k in (badges.key(t["name"]) for t in S.db["towers"].values() if t.get("game") != "tiered") if k in badges.TEA],), daemon=True).start()
+        shaft.busy = lambda: L.focused; L.begin(); threading.Thread(target=B.loop, args=(lambda: [badges.TEA[k]["name"] for k in (badges.key(t["name"]) for t in S.db["towers"].values() if t.get("game") != "tiered") if k in badges.TEA],), daemon=True).start()
         if sys.platform == "win32" or os.environ.get("OBBY_OVERLAY"): threading.Thread(target=overlay_keeper, args=(port,), daemon=True).start()
         for f, a in ((desktop.shortcuts, (root, L.say)), (desktop.handover, (root, srv, L, S))): threading.Thread(target=f, args=a, daemon=True).start()
     if window: desktop.window()

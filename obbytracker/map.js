@@ -44,7 +44,7 @@ const sig_=()=>{const t=T();return [tw,t.views,t.length,t.floors.map(f=>f.start)
 // while you climb it's only asked for again once in a while, working it out takes the PC a moment
 let got=0,later=0;document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view=='map')paint()});
 async function fetch_(){const s=sig_(),id=tw;if(busy==s||dSig==s||bad==s)return;if(D&&dTw==id&&(document.hidden||live?.status=='tracking')){const w=45e3-(Date.now()-got);if(document.hidden)return;if(w>0){clearTimeout(later);later=setTimeout(paint,w);return}}got=Date.now();busy=s;bad='';
-try{const r=await fetch('/api/map?tower='+encodeURIComponent(id)),d=await r.json();if(busy!=s)return;if(!r.ok||!d.jumps)throw 0;take(d,id,s)}catch{if(busy!=s)return;bad=s}
+try{const r=await fetch('/api/map?tower='+encodeURIComponent(id)),d=await r.json();if(busy!=s)return;if(!r.ok||!d.jumps)throw 0;take(d,id,s);if(d.reading)setTimeout(()=>{if(dSig==s){dSig='';if(view=='map')paint()}},15e3)}catch{if(busy!=s)return;bad=s}
 busy='';if(view=='map')paint()}
 function take(d,id,s){const same=D&&dTw==id,at_=same&&J[sel]?J[sel].at:null;D=d;dTw=id;dSig=s;J=d.jumps;J.forEach(j=>{j.r0=j.reached;j.f0=j.fails});place_();sync();
 if(same){sel=at_==null?(J.length?0:-1):J.reduce((b,j,i)=>Math.abs(j.at-at_)<Math.abs(J[b].at-at_)?i:b,0);if(fl&&!J.some(j=>j.floor==fl))fl=0}else{const w=worst(J);sel=J.length?w<0?0:w:-1;fl=floors().length>1&&J[sel]?J[sel].floor:0;frac=null;more=false;sx=-1;walkOff()}
