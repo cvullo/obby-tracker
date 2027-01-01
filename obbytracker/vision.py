@@ -600,18 +600,35 @@ def noclip(f, move=0, n=70, loose=False):
     return bool(edge > .72 and inside < .35)
 
 
-def look(frame, layout):
-    """Everything needed from one picture. A thumbnail is only kept for one in five (about one a second)."""
+def tool_out(f):
+    """Is a tool in the hotbar selected? In a tiered that's a noclip or checkpoint tool. Its slot gets a bright border all the way around. f: 1920x1080"""
+    g = f[940:1070, 560:1360].astype(np.int16); b, gr, r = g[..., 0], g[..., 1], g[..., 2]
+    m = ((g.min(2) > 215) | (abs(b - 233) < 26) & (abs(gr - 142) < 26) & (abs(r - 90) < 26)).astype(np.uint8)
+    if m.sum() < 150: return False
+    n, _, S, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    for x, y, w, h, a in S[1:]:
+        if 42 <= w <= 100 and abs(w - h) <= 4 and a < .5 * w * h and y > 8:
+            p = m[y:y + h, x:x + w]
+            if min(p[:5].max(0).mean(), p[-5:].max(0).mean(), p[:, :5].max(1).mean(), p[:, -5:].max(1).mean()) > .85: return True
+    return False
+
+
+def look(frame, layout, plain=False):
+    """Everything needed from one picture. A thumbnail is only kept for one in five (about one a second).
+    plain: not in one of the towers. The chat is left out there, in a small obby it would be most of what there is to recognize"""
     global _looked
     _looked += 1
-    hud, timer = layout(frame); v = small_view(view1080(frame)); u = layout.hud(frame)
-    if game() == "ctt":
+    hud, timer = layout(frame); w = view1080(frame); v = small_view(w); u = layout.hud(frame); ctt = game() == "ctt"
+    if plain and timer is None:
+        blue = (_sure if tools(hud) else None) if ctt else blue_text(u); jpg = thumb_small(v) if _looked % 5 == 1 else b""; v[:135, :175] = 0
+        return dict(timer=None, watch=False, game=None, strip=None, feat=fingerprint_small(v), go=None, blue=blue, clip=False, tool=tool_out(w), jpg=jpg)
+    if ctt:
         k = ctt_keys(u); go = None if None in k[:4] else any(k[:4]) or bool(k[6]); blue = _sure if tools(hud) else None; clip = noclip(u, 37, 67, True)      # its toolbar has one tool less
     else: go, blue, clip = moving(u), blue_text(u), noclip(u, loose=u is not frame)
     return dict(timer=timer, watch=spectating(u, u is not frame), game=game() if timer is not None else None, strip=name_strip(hud), feat=fingerprint_small(v), go=go, blue=blue, clip=clip, jpg=thumb_small(v) if _looked % 5 == 1 else b"")
 
 
-def read_video(path, progress=lambda f: None):
+def read_video(path, progress=lambda f: None, plain=False):
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         raise ValueError("That file could not be opened as a video.")
@@ -624,7 +641,7 @@ def read_video(path, progress=lambda f: None):
             nxt += STEP_S
             ok, f = cap.retrieve()
             if ok:
-                x = look(f, lay)
+                x = look(f, lay, plain)
                 if not x["watch"]: out.append(dict(x, t=t))          # not while spectating somebody
         i += 1
         if i % 60 == 0:

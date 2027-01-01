@@ -3,7 +3,7 @@ five small pictures a second. It works while you're tabbed out, and never opens,
 Everything here runs below normal priority, one core at most, so the game always goes first."""
 import collections, json, os, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 import numpy as np, cv2
-from . import desktop, keys, practice, tracker, vision, ways
+from . import desktop, keys, practice, tiered, tracker, vision, ways
 from .audio import Sound
 from .store import ffmpeg, floor_colors, mbps, FLAGS
 
@@ -124,7 +124,7 @@ class Live:
         self.S, self.finder = store, finder
         self.status, self.error, self.focused = "starting", None, False; self.keys = None; self.watch = 0; self.back = False; self.B = None
         self.feed = None; self.moves = None; self.small = None; self.bad = dict(moves=0, small=0); self.wait = dict(moves=0, small=0); self.encoder = None; self.win = None; self.lay = vision.Layout(scale=store.db.get("ui", 1)); self.stop = False
-        self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.clear()
+        self.clips = []; self.wary = {}; self.prac = None; self.quick = []; self.sound = Sound(self.say); self.peek = 0; self.child = None; self.sid = None; self.mode = vision.Mode(); self.lesson = None; self.hold = False; self.route_busy = False; self.cost = collections.deque(maxlen=300); self.tw = tiered.Watch(self); self.clear()
         self.school = os.path.join(store.root, "lesson"); self.saving = threading.Lock()
         self.pend = os.path.join(store.root, "pending"); os.makedirs(self.pend, exist_ok=True)
         self.logf = os.path.join(store.root, "live_log.txt")
@@ -158,11 +158,11 @@ class Live:
                 traceback.print_exc(); self.say("problem", traceback.format_exc()); self.error = f"{type(e).__name__}: {e}"; time.sleep(3)
 
     def info(self):
-        p = self.prac; t = self.S.db["towers"].get(self.tid or p and p["tower"]) if self.tid or p else None; k = (0, p["rest"].all(p["last"]) and tracker.spans(p["rest"].all(p["last"]), p["start"], p["last"] - p["start"])[1] or 0, 0, p["last"] - p["rest"].last > tracker.AFK) if p else self.afk(time.time() if self.away else None)
+        p = self.prac; w = self.tw; t = self.S.db["towers"].get(self.tid or p and p["tower"]) if self.tid or p else None; k = (0, p["rest"].all(p["last"]) and tracker.spans(p["rest"].all(p["last"]), p["start"], p["last"] - p["start"])[1] or 0, 0, p["last"] - p["rest"].last > tracker.AFK) if p else self.afk(time.time() if self.away else None)
         return dict(sound=self.sound.level if self.sound.p else None, status=self.status, error=self.error, focused=self.focused, tower=self.tid, name=t["name"] if t else self.unknown or None, timer=self.timer,
-                    afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None, prun=self.prun(), untracked=self.untracked(), tower_p=p["tower"] if p else None,
+                    afk=k[1], idle=k[3], practice=round(p["last"] - p["start"]) if p else None, prun=w.prun() if w.tid else self.prun(), untracked=self.untracked(), tower_p=p["tower"] if p else w.tid, tiered=dict(tid=w.tid, pick=w.pick, lost=w.lost),
                     floor=self.S.floor(t, self.pos) if t and self.pos is not None else None, pos=self.pos, learning=self.child is not None, waiting_runs=len(self.todo()) if self.child is None else 0,
-                    lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.learning, full=len(self.lesson["fs"]) >= FULL, name=self.lesson["name"]) if self.lesson else None)
+                    lesson=dict(secs=round(len(self.lesson["fs"]) / FPS), going=self.learning, full=len(self.lesson["fs"]) >= FULL, name=self.lesson["name"], tid=self.lesson["tid"], ti=self.S.is_tiered(self.lesson["tid"])) if self.lesson else None)
 
     @property
     def learning(self):
@@ -231,7 +231,7 @@ class Live:
                     if WIN: self.sound.tend(dict(pc=s["snd_pc"], mic=s["snd_mic"]) if self.win and self.encoder or now < self.peek else None)
                     if not self.win:
                         if self.run and (not S.settings["live"] or self.last and now - self.last[0] > 8): self.finish("left" if S.settings["live"] else "cut")
-                        self.practice_over(); self.mode = vision.Mode()
+                        self.practice_over(); self.mode = vision.Mode(); self.tw.over(); self.tw.pick = None
                         self.shut()
                         self.status = "closed" if S.settings["live"] else "off"
                     elif self.feed and (self.feed.dead or (not self.win["minimized"] and self.win["w"] > 300 and (self.feed.size != (self.win["id"], self.win["w"], self.win["h"]) or not self.clips and self.cfg != cfg))):
@@ -250,7 +250,7 @@ class Live:
                 if not self.feed: time.sleep(.3); continue
                 x = self.feed.take()
                 if x is None: self.reactions(); self.due_clips(); continue
-                t0 = time.perf_counter(); vision.ME[:] = self.me(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay); fails = 0; self.error = None
+                t0 = time.perf_counter(); vision.ME[:] = self.me(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay, self.tw.on(x[0])); fails = 0; self.error = None
                 if f["go"] is None and self.keys: f["go"] = self.keys.moving(x[0])
                 if self.lay.seen == 5 and abs(self.lay.scale - S.db.get("ui", 1)) > .004:
                     self.say("the game's text is", round(self.lay.scale, 3), "times as big, window", self.win)
@@ -258,7 +258,7 @@ class Live:
                 self.view(x[0], f); self.reactions(); self.due_clips(); S.settings["guess"] and self.due_quick(); self.cost.append(time.perf_counter() - t0)
                 if len(self.cost) == 300: c = sorted(self.cost); self.say(f"cost per picture: usual {c[150]*1000:.0f} ms, worst {c[-1]*1000:.0f} ms, skipped {self.feed.lost}"); self.cost.clear()
         finally:
-            self.practice_over(); self.sound.close()
+            self.tw.over("cut"); self.practice_over(); self.sound.close()
             self.shut()
 
     def shut(self):
@@ -299,6 +299,10 @@ class Live:
         if self.watching(t, f): self.lesson_keep(); return
         f["t"] = t; v = f["timer"]; on = self.mode.step(f.get("blue")); was = self.tid
         self.practicing(t, f, was) if on or self.prac else None
+        if v is not None or on:
+            self.tw.clock = t
+            if self.tw.rest: self.tw.over()
+        elif self.tw.on(t): return self.tw.step(t, f)
         if isinstance(v, float) or on: self.sight = t
         # practice or all jump mode never counts, whatever happens in it. Neither does anything while it's being taught a tower, also when the words can't be read.
         # A timer that can't be read for a moment doesn't stop a lesson, the lobby and anything longer do
@@ -559,6 +563,7 @@ class Live:
         except Exception as e: self.say("clip failed", f["id"], e)
 
     def finish(self, end):
+        if self.run and self.run.get("tier"): return self.tw.over(end)
         if self.run and self.run.get("id"):
             while self.fed < len(self.fs): self.follow()
             f = self.found(self.fo.loose[0]) if self.fo.loose and (end == "reset" or end == "left" and self.S.at_top(self.tid, self.pos or 0) == "no") else None

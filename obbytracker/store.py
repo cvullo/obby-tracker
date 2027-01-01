@@ -1,13 +1,13 @@
 """Saved data: towers, sessions, runs, fails, clips. One JSON file plus a route file per tower."""
 import bisect, copy, json, math, os, re, sys, threading, time, subprocess, datetime as dt, uuid, base64
 import numpy as np, cv2
-from . import badges, tracker, vision
+from . import badges, tiered, tracker, vision
 
 REASONS = ["Turned too early", "Turned too late", "Wrong angle", "Jumped too early", "Jumped too late",
            "Early jump or bad turn", "Hit my head", "Lodge", "Truss", "Client object", "Flung", "Misc", "Can't explain it"]
 DEFAULTS = dict(folder=os.path.join(os.path.expanduser("~"), "Videos"), clip_min=30, clip_before=5, clip_after=3, limit_gb=5.0,
                 clip_res=1080, clip_fps=30, clip_q="medium", snd_pc="default", snd_mic="off", vol_pc=100, vol_mic=100, guess=True, keys="auto",
-                live=True, roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", title_font="ubuntu", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
+                live=True, rate="tier", roblox="", auto_update=False, react=False, react_db=-22, react_after=5, theme="midnight", title_font="ubuntu", overlay=True, scenery=100, ov_status=True, ov_size="m", ov_alpha=90, ov_x=None, ov_y=None, w_pb=40, w_punish=40, w_rare=20, w_reach=30, w_newpb=25, w_mystery=15, w_height=100)
 FORMAT = 2
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "towers.json"), encoding="utf8") as _f: TOWERS = json.load(_f)["towers"]
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -83,6 +83,7 @@ FLUKE = .4              # how much of an average floor you have to get past your
 
 def floor_colors(t):
     """The colors the game gives this tower's floors, if they're known"""
+    if t.get("game") == "tiered": return None
     n = sorted(f["n"] for f in t["floors"] if f["start"] is not None)
     if n != list(range(1, len(n) + 1)): return None      # with a gap in the marks they don't line up
     k = badges.key(t["name"]); g = (badges.TEA.get(k + "ctt") if t.get("game") == "ctt" else None) or badges.TEA.get(k)
@@ -101,6 +102,7 @@ class Store:
             with open(self.path, encoding="utf8") as f:
                 self.db.update(json.load(f))
         self.db.setdefault("practice", {})           # time in practice or all jump mode: {id: dict(id, tower or None, name, session, start, length, idle, afk)}
+        self.db.setdefault("beat", {})               # tiereds you said you've beaten: {name: when}
         self.db.setdefault("ways", {})               # {tower: the jumps you do in more than one way}, see ways.py
         self.db.setdefault("pruns", {})              # practice runs, see practice.py. Nothing that's about real runs ever looks in here
         for r in self.db["pruns"].values():
@@ -118,6 +120,8 @@ class Store:
             for k in ("runs", "fails"):
                 for i, x in fix.get(k, {}).items():
                     if i in self.db[k]: self.db[k][i].update(x)
+            for k, d in fix.get("add", {}).items():
+                for i, x in d.items(): self.db[k].setdefault(i, x)
             for i, x in fix.get("practice", {}).items(): self.db["practice"].setdefault(i, x)
             for i, x in fix.get("pruns", {}).items():
                 if x is None: self.db["pruns"].pop(i, None)
@@ -169,6 +173,27 @@ class Store:
                                       floors=[dict(n=i + 1, diff=None, start=0.0 if i == 0 else None) for i in range(floors)])
         return tid
 
+    def new_tiered(self, name, fps=60, by="", stages=1, tier=None):
+        """A tiered is a tower whose floors are its stages. tier: how hard you say it is, for when it isn't on the list"""
+        name = str(name or "").strip()[:80]; fps = min(1000, max(30, int(float(fps or 60)))); e = next((e for e in tiered.LIST["obbies"] if name and tiered.key(e["name"]) == tiered.key(name)), {}); name = e.get("name", name); full = tiered.fps_name(name, fps)
+        if not name: raise ValueError("Give the obby a name first.")
+        old = next((i for i, t in self.db["towers"].items() if t.get("game") == "tiered" and tiered.key(t["name"]) == tiered.key(full)), None)
+        if old: raise ValueError(f"You already have {self.db['towers'][old]['name']}.")
+        tid = self.new_tower(full, "", min(50, max(1, int(float(stages or 1)))), "tiered"); t = self.db["towers"][tid]; a, b, est = tiered.rated(name, fps)
+        if tier not in (None, ""): a = min(25.99, max(1., float(tier))); b = tiered.to_tower(a); est = "d"
+        t.update(base=name, fps=fps, by=str(by or e.get("by") or "")[:80], tier=a, difficulty=b, est=est, lower=False, end=None); self.save(); return tid
+
+    def is_tiered(self, tid): return (self.db["towers"].get(tid) or {}).get("game") == "tiered"
+
+    def stage(self, t, n):
+        """What floor or stage n is called"""
+        if t.get("game") != "tiered": return f"Floor {n}"
+        return next((f.get("name") for f in t["floors"] if f["n"] == n), None) or f"Stage {n}"
+
+    def climb(self, tid, sure=tracker.SURE):
+        """Ready to follow you through a tiered"""
+        t = self.db["towers"][tid]; return tiered.Climb(self.route(tid), [(f["start"], f.get("cp")) for f in t["floors"]], t.get("end"), t.get("lower"), sure)
+
     def route(self, tid):
         if tid not in self.routes:
             p = os.path.join(self.root, "routes", tid + ".npz")
@@ -189,6 +214,7 @@ class Store:
         for r in self.db["runs"].values():
             if r["end"] == "win" and r["best"] > 0: won.setdefault(r["tower"], []).append(r["best"])
         for tid, t in self.db["towers"].items():
+            if t.get("game") == "tiered": end = min(t.get("end") or 1e9, self.route(tid).length); out[tid] = round(end, 1) if end > 5 else None; continue
             if tid in won: w = sorted(won[tid]); out[tid] = round((w[(len(w) - 1) // 2] + w[len(w) // 2]) / 2, 1); continue
             last = max(t["floors"], key=lambda f: f["n"])["start"] if t["floors"] else None; end = self.route(tid).length
             out[tid] = round(end, 1) if last is not None and end > last + 5 else None      # the last floor isn't marked or taught yet
@@ -380,6 +406,7 @@ class Store:
             x.pop("g", None)
         for x in t["nets"]: x["at"] = [to(v) for v in x["at"]]; x["g"] = None
         if t["pb"]: t["pb"]["pos"] = to(t["pb"]["pos"])
+        if t.get("end"): t["end"] = to(t["end"])
         t.pop("maybe", None); t["skips"] = [dict(x, a=to(x["a"]), b=to(x["b"])) for x in t.get("skips", []) if x["sure"]]
         t["ok_drops"] = [[to(a), to(b)] for a, b in t["ok_drops"]]; self.undo.pop(tid, None)
         for x in self.db["fails"].values():
@@ -430,7 +457,7 @@ class Store:
         """A badge turned up that wasn't there before: the run that got highest since then is the one that did it"""
         from .badges import key
         with self.lock:
-            tid = next((i for i, t in self.db["towers"].items() if key(t["name"]) == key(name)), None)
+            tid = next((i for i, t in self.db["towers"].items() if key(t["name"]) == key(name) and t.get("game") != "tiered"), None)
             c = [r for r in self.db["runs"].values() if r["tower"] == tid and r["end"] not in ("live", "practice") and r["start"] + r["length"] > max(since - 900, time.time() - 7 * 86400)]
             if tid and c and not any(r["end"] == "win" for r in c):
                 r = max(c, key=lambda r: (r["best"], r["start"]))
@@ -478,7 +505,9 @@ class Store:
     def part(self, tid, pos):
         """'floor 2 mid': the floor, and whether that's its start, middle or end"""
         t = self.db["towers"][tid]; n = self.floor(t, pos); F = {f["n"]: f["start"] for f in t["floors"] if f["start"] is not None}; a = F.get(n, 0); b = min((s for s in F.values() if s > a), default=self.tops().get(tid) or a + 60)
-        x = (pos - a) / max(1, b - a); return f"floor {n} {'start' if x < 1 / 3 else 'mid' if x < 2 / 3 else 'end'}"
+        x = (pos - a) / max(1, b - a)
+        if t.get("game") == "tiered": top = self.tops().get(tid); return f"{round(100 * min(1, pos / top))}%" if top and len(t["floors"]) == 1 else f"{self.stage(t, n)} {'start' if x < 1 / 3 else 'mid' if x < 2 / 3 else 'end'}"
+        return f"floor {n} {'start' if x < 1 / 3 else 'mid' if x < 2 / 3 else 'end'}"
 
     def climbs(self, tid, fails):
         """-> function(position) giving (how many climbs got that far, how many climbs there were). A climb starts at the bottom or wherever a fall left you"""
@@ -567,7 +596,7 @@ class Store:
     # -- changes to a tower that can be taken back
     def remember(self, tid, what):
         t = self.db["towers"][tid]; u = self.undo.setdefault(tid, [])
-        u.append((what, copy.deepcopy({k: t.get(k) for k in ("floors", "nets", "pb", "difficulty", "pun_auto")}))); del u[:-30]
+        u.append((what, copy.deepcopy({k: t.get(k) for k in ("floors", "nets", "pb", "difficulty", "pun_auto", "tier", "est", "end", "lower")}))); del u[:-30]
 
     def undo_last(self, tid):
         u = self.undo.get(tid)
@@ -579,18 +608,22 @@ class Store:
         num = lambda v, lo, hi: None if v is None or v == "" else min(hi, max(lo, float(v)))
         if "start" in b:
             st = num(b["start"], 0, 1e6)
-            if n == 1: raise ValueError("Floor 1 always starts at the bottom.")
+            if n == 1: raise ValueError("The first one always starts at the beginning.")
             if st is not None:
                 low = max((x["start"] for x in t["floors"] if x["n"] < n and x["start"] is not None), default=0)
                 high = min((x["start"] for x in t["floors"] if x["n"] > n and x["start"] is not None), default=1e9)
-                if st <= low + 1: raise ValueError(f"Floor {n} has to start after the floor before it.")
-                if st >= high - 1: raise ValueError(f"Floor {n} has to start before the floor after it.")
+                if st <= low + 1: raise ValueError(f"{self.stage(t, n)} has to start after the one before it.")
+                if st >= high - 1: raise ValueError(f"{self.stage(t, n)} has to start before the one after it.")
             self.remember(tid, f"floor {n} start"); f["start"] = st
             f["g"] = r.p2g(st) if st is not None and len(r.guide) and st > r.own.end else None
         if "color" in b:                              # yours, or nothing to go back to the wiki's
             c = str(b["color"] or "").lower().lstrip("#")
             if c and not re.fullmatch(r"[0-9a-f]{6}", c): raise ValueError("That isn't a color.")
             self.remember(tid, f"floor {n} color"); f["color"] = c or None
+        if "name" in b: self.remember(tid, "stage name"); f["name"] = str(b["name"] or "").strip()[:40] or None
+        if "cp" in b: self.remember(tid, "checkpoint"); f["cp"] = bool(b["cp"])
+        if "tier" in b: self.remember(tid, "stage difficulty"); f["tier"] = num(b["tier"], 1, 25.99); f["diff"] = None if f["tier"] is None else tiered.to_tower(f["tier"])
+        elif "diff" in b and t.get("game") == "tiered": b = {**b}; d = num(b["diff"], .1, 20); f["tier"] = None if d is None else tiered.to_tier(d)
         for k, lo, hi, what in (("diff", .1, 20, "difficulty"), ("len", 1, 1e5, "length"), ("pun", 0, 99, "punishment")):
             if k in b: v = num(b[k], lo, hi); self.remember(tid, f"floor {n} {what}"); f[k] = v
 
@@ -759,10 +792,10 @@ class Store:
     def teach(self, tid, fs, fresh=None, tick=None):
         """Learn a tower from someone going through it with checkpoints. Nothing in it counts as a run or a fail.
         tid None = the tower on screen, or a new one set up with fresh = dict(name, difficulty, floors). -> dict about what was learned"""
-        m = vision.read_name([f["strip"] for f in fs if f.get("strip") is not None][5:400]); g = self.game(fs)
+        ti = self.is_tiered(tid); m = None if ti else vision.read_name([f["strip"] for f in fs if f.get("strip") is not None][5:400]); g = self.game(fs)
         if tid is None: tid = self.by_name(m, g) if m is not None else None
         again = bool(tid and self.db["towers"][tid].get("redo")); r = self.route(tid).copy() if tid and not again else tracker.Route(); had = r.own.end; back, secs = tracker.teach(r, fs, tick)
-        if len(r.own) < 20 or secs < 5: raise ValueError("There wasn't enough climbing in that to learn from." if not had else "That didn't line up with what's already known about this tower. It has to start on a part that's already known, best at the bottom.")
+        if len(r.own) < 20 or secs < 5: raise ValueError("There wasn't enough climbing in that to learn from." if not had else "That didn't line up with what's already known about this tower. It has to start on a part that's already known, best at the " + ("beginning." if ti else "bottom."))
         if had and not self.wrong(tid):
             m2 = r.mixed(self.starts(tid), floor_colors(self.db["towers"][tid]))
             if m2: raise ValueError(f"That doesn't fit: part of floor {m2[0]['floor']} in it looks like floor {m2[0]['like']}. Nothing was changed. Do it again without falling to a lower floor.")
@@ -796,8 +829,37 @@ class Store:
         for f in self.db["fails"].values():
             if f["run"] == rid: f["back"] = round(next((t - f["t"] for t, q in known if t > f["landed_t"] and q >= f["pos"] - .3), 99.0), 1); f["later"] = round(max((q for t, q in known if t >= f["landed_t"]), default=0), 1)
 
+    def ingest_tiered(self, src, name, tid, frames, kept, progress=lambda f, m: None):
+        """A recording of a tiered: every run that starts at the beginning counts"""
+        if not self.ready(tid): raise ValueError("Show it the obby first, then add this recording again.")
+        start = self.recorded_at(name, src) if src else time.time(); rest = tracker.Idle(frames[0]["t"]); c = self.climb(tid); E = []
+        for i, f in enumerate(frames):
+            f["idle"] = rest.step(f["t"], f["feat"], f.get("go")); E += c.step(f)
+            if i % 20 == 0: progress(.9 * i / len(frames), "Looking for runs")
+        E += c.leave("cut"); added = []; sid = rid = None; runs = 0; done = []
+        with self.lock:
+            for e in E:
+                if e[0] == "start":
+                    sid = sid or self.session(tid, start + e[1]); rid = uuid.uuid4().hex[:8]; t0 = e[1]; runs += 1
+                    self.db["runs"][rid] = dict(id=rid, session=sid, tower=tid, start=start + t0, t0=t0, length=0, end="cut", file=name, best=0, line=[], idle=[], afk=0.0)
+                elif e[0] == "fail": added.append(self.add_fail(rid, sid, tid, e[1:5], start, t0, e[5], src if kept else None))
+                elif e[0] == "end":
+                    r = self.db["runs"][rid]; r["length"] = round(e[2] - t0, 2); r["idle"], r["afk"] = tracker.spans(rest.all(), t0, r["length"]); r["end"] = {"checkpoint": "reset", "noclip": "left", "win": "left"}.get(e[1], e[1]); self.finish_run(rid, e[4]); self.db["sessions"][sid]["end"] = start + e[2]
+                    if e[1] == "win": e[3] and self.mark_win(rid, True, "top") or r.update(**({} if e[3] else {"ask": True}))
+                    done.append((dict(rid=rid, tid=tid, src=src, start=t0, length=e[2] - t0 + 1.5, t0=t0, gentle=False), e[4]))
+            if sid: self.db["sessions"][sid]["open"] = False
+            if not runs: raise ValueError("It didn't see a run from the beginning in that.")
+            self.db["files"][name] = dict(tower=tid, added=time.time(), fails=len(added)); self.save()
+        for i, (j, known) in enumerate(done):
+            if src: progress(.9 + .05 * i / len(done), "Reading your key presses and turns"); self.known_moves(j["rid"], known); self.run_moves(j)
+        w = {f["id"]: f["weight"] for f in self.fails_view()}
+        for fid in added:
+            if src and w[fid] >= self.settings["clip_min"]: self.make_clip(fid, src)
+        self.save(); return tid, added
+
     def ingest(self, src, name, tid, frames, kept, progress=lambda f, m: None):
         """Add a recording. tid None = read the tower from the screen, separately for every run in it."""
+        if self.is_tiered(tid): return self.ingest_tiered(src, name, tid, frames, kept, progress)
         start = self.recorded_at(name, src)
         runs = [r for r in tracker.split_runs(frames) if r["end"] != "cut" or frames[r["i1"]]["t"] - frames[r["i0"]]["t"] > 5]
         if not runs:

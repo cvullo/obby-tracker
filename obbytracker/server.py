@@ -1,7 +1,7 @@
 """Local-only web server for the window. Listens on this computer and nowhere else."""
 import base64, json, os, re, shutil, sys, threading, time, traceback, urllib.parse as up, uuid, webbrowser, subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import audio, badges, brain, desktop, updater, vision
+from . import audio, badges, brain, desktop, tiered, updater, vision
 from .live import Live
 from .store import Store, REASONS, DEFAULTS, QUALITY, FLAGS, ffmpeg
 
@@ -16,16 +16,19 @@ BOOT = uuid.uuid4().hex[:8]
 PORT = 8765
 
 
-def learn(frames, src, name, tid, fresh, kept):
+def learn(frames, src, name, tid, fresh, kept, run=False):
     """Teach a tower, from a video or from what was seen live"""
     try:
-        if frames is None: frames = vision.read_video(src, lambda f: job.update(progress=f * .7, msg="Watching the video"))
+        if frames is None: frames = vision.read_video(src, lambda f: job.update(progress=f * .7, msg="Watching the video"), S.is_tiered(tid))
         for i in range(1, min(75, len(frames))):         # the video started with the last seconds of another run
             a, b = frames[i - 1]["timer"], frames[i]["timer"]
             if isinstance(a, float) and isinstance(b, float) and b < a - 5 and b < 5: frames = frames[i:]; break
         L.hold = True; time.sleep(.1)
         while L.route_busy: job.update(msg="Finishing the last run first"); time.sleep(.5)
         got = S.teach(tid, frames, fresh, lambda f: job.update(progress=.7 + .3 * f, msg="Cutting out the tries that went back to a checkpoint")); job.update(last=dict(taught=got, name=name)); L.say("taught", got)
+        if run and S.is_tiered(tid):
+            try: S.ingest_tiered(src, name, tid, frames, kept, lambda f, m: job.update(msg=m)); job["last"]["run"] = True
+            except ValueError as e: L.say("no run in it", e)
     except ValueError as e: job.update(error=str(e))
     except Exception as e: traceback.print_exc(); L.say("teaching failed", traceback.format_exc()); job.update(error=f"Something went wrong: {e}")
     finally:
@@ -42,12 +45,12 @@ def teach(b, frames=None, src=None, name="", kept=True):
     with S.lock:
         if job["busy"]: raise ValueError("Already working on something. Wait for it to finish.")
         job.update(busy=True, name=name or "your all jump", progress=0, msg="Starting", error=None)
-    threading.Thread(target=learn, args=(frames, src, name, tid, None if tid else dict(name=b.get("name"), short=b.get("short"), difficulty=b.get("difficulty"), floors=b.get("floors")), kept), daemon=True).start()
+    threading.Thread(target=learn, args=(frames, src, name, tid, None if tid else dict(name=b.get("name"), short=b.get("short"), difficulty=b.get("difficulty"), floors=b.get("floors")), kept, str(b.get("run") or "") in ("1", "True")), daemon=True).start()
 
 
 def analyze(src, name, tid, kept):
     try:
-        frames = vision.read_video(src, lambda f: job.update(progress=f * .6, msg="Watching the recording"))
+        frames = vision.read_video(src, lambda f: job.update(progress=f * .6, msg="Watching the recording"), S.is_tiered(tid))
         t, added = S.ingest(src, name, tid, frames, kept, lambda f, m: job.update(progress=.6 + .4 * f, msg=m))
         job.update(last=dict(tower=t, fails=len(added), name=name))
     except ValueError as e:
@@ -174,7 +177,7 @@ def state():
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
             tw[tid].pop("ok_drops"); tw[tid].pop("checked", None); tw[tid].pop("odd", None); tw[tid].pop("maybe", None); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
-        return dict(towers=tw, update=U.info(), practice=S.practice(), ways=S.db["ways"], pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "falls": S.falls(r), "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
+        return dict(towers=tw, update=U.info(), practice=S.practice(), ways=S.db["ways"], beat=S.db["beat"], pruns={k: {**{a: b for a, b in r.items() if a != "line"}, "falls": S.falls(r), "line_n": len(r["line"])} for k, r in S.db["pruns"].items() if r["tower"] in S.db["towers"]}, flukes={t: [{**x, "pa": S.part(t, x["a"]), "pb": S.part(t, x["b"])} for x in S.flukes(t)] for t in S.db["towers"]}, tops=tops(), clips=clips(), sessions=S.db["sessions"], runs=runs, fails=fails, settings=S.settings, defaults=DEFAULTS, quality=QUALITY, taught=taught(),
                     reasons=REASONS, usage=S.usage_soon(), job=job, badges=B.info(), scenes={k: int(os.path.getmtime(v)) for k, v in scenes().items()}, own=list(scenes(True)), wiki=list(scenes(False)), version=S.version + B.version + (U.new or {}).get("build", 0))
 
 
@@ -201,6 +204,11 @@ RAMP = [(0, 37, 99, 235), (.15, 22, 163, 74), (.28, 240, 208, 30), (.4, 245, 130
 OVC = dict(abyss=('#142637', '#24504f', '#e9f5f5', '#a3c0c6'), misery=('#191614', '#5f4c39', '#f8efdd', '#bfb09a'), manor=('#38264a', '#9c6238', '#fff2dc', '#d6bccb'), starry=('#12124a', '#3b35a8', '#f3f1ff', '#aeb0e8'), horizon=('#2a1a1a', '#7d2b22', '#fdeeda', '#d3b09c'))      # card, edge, text, small text
 
 
+def tier_color(t):
+    """The TTO color of its tier, written like the floor colors"""
+    return tiered.LIST["colors"].get(str(int(t.get("tier") or 0)), "")
+
+
 def latest():
     """Your last fail, ready to be drawn on the overlay"""
     t = L.tid; key = (S.version, t)
@@ -210,19 +218,19 @@ def latest():
     if f:
         x = min(1, max(0, (f["weight"] - 1) / 249)); i = next(i for i in range(1, len(RAMP)) if x <= RAMP[i][0]); a, b = RAMP[i - 1], RAMP[i]; k = (x - a[0]) / (b[0] - a[0])
         c = [round(a[j] + (b[j] - a[j]) * k) for j in (1, 2, 3)]; tw = S.db["towers"][f["tower"]]; mm = lambda s: f"{int(s // 60)}:{int(s % 60):02d}"
-        fc = next((q.get("color") for q in tw["floors"] if q["n"] == f["floor"]), None) or ((badges.TEA.get(badges.key(tw["name"])) or {}).get("fc") or [""] * 999)[f["floor"] - 1:][:1]; fc = fc if isinstance(fc, str) else (fc or [""])[0]
+        ti = tw.get("game") == "tiered"; fc = next((q.get("color") for q in tw["floors"] if q["n"] == f["floor"]), None) or ti and tier_color(tw) or ((badges.TEA.get(badges.key(tw["name"])) or {}).get("fc") or [""] * 999)[f["floor"] - 1:][:1]; fc = fc if isinstance(fc, str) else (fc or [""])[0]
         q = [int(fc[j:j + 2], 16) / 255 for j in (0, 2, 4)] if fc else [.93, .95, .98]
         for _ in range(60):                                      # light enough to read
             if q[0] * .3 + q[1] * .59 + q[2] * .11 > .5: break
             q = [min(1, (v + .004) * 1.08) for v in q] if max(q) < .97 else [v + (1 - v) * .05 for v in q]
         lost = round(f["pos"] - f["to"]); top = tops().get(f["tower"]); pc = lambda k, v: f[k] if f.get(k) is not None else min(99.9, max(0, v) / top * 100) if top else None
         up, to = pc("pct", f["pos"]), pc("to_pct", f["to"]); down = f["floor_to"] < f["floor"]; much = None if up is None or to is None else percent(max(.05, up - to))
-        gone = much or f"{lost}s"; what = f"Lost the run at {mm(f['timer'])}" if f["ended"] else f"Dropped to floor {f['floor_to']}, lost {gone}" if down else f"Lost {gone}"
+        gone = much or f"{lost}s"; what = f"Lost the run at {mm(f['timer'])}" if f["ended"] else f"Dropped to {S.stage(tw, f['floor_to']).replace('Floor', 'floor')}, lost {gone}" if down else f"Lost {gone}"
         k = f["spot_at"]
         if k > 1: what += f", {k}{'th' if k % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')} time here"
         why = ", ".join(f["reasons"]) or (("Maybe " if f.get("rough") or f["guess"][0][1] < .5 else "Probably ") + f["guess"][0][0].lower() if f.get("guess") else "")
         hx = lambda v: "#%02x%02x%02x" % tuple(v)
-        out = dict(w=f["weight"], col=hx(c), ink="#17130a" if c[0] * .3 + c[1] * .59 + c[2] * .11 > 125 else "#ffffff", floor=f"Floor {f['floor']}", fcol=hx([round(v * 255) for v in q]),
+        out = dict(w=f["weight"], col=hx(c), ink="#17130a" if c[0] * .3 + c[1] * .59 + c[2] * .11 > 125 else "#ffffff", floor=S.stage(tw, f["floor"]), fcol=hx([round(v * 255) for v in q]),
                    spot=(f", {percent(up)}" if up is not None else "" if f["spot_name"] else f", {mm(f['pos'])} up") + (f"  {f['spot_name']}" if f["spot_name"] else ""), what=what, why=why, fluke=f"Fluke: {f['fluke']['a']} to {f['fluke']['b']}".replace("floor ", "") if f.get("fluke") else "")
     OV["key"], OV["fail"] = key, out; return out
 
@@ -233,24 +241,25 @@ def doing():
     if L.error: return "Problem", str(L.error)[:70], "bad"
     if le:
         n = round(len(le["fs"]) / 5); mm = f"{n // 60}:{n % 60:02d}"
-        if L.learning: return "Learning your all jump", f"{le['name']}, {mm} seen so far", "good"
+        if L.learning: return "Learning the obby" if inf["lesson"]["ti"] else "Learning your all jump", f"{le['name']}, {mm} seen so far", "good"
         if inf["lesson"]["full"]: return "That's all it can remember", f"{le['name']}, {mm} seen. Open Obby Tracker and press Done", "bad"
-        why = "Not while you're spectating" if i == "spectating" else "Get back in the tower, or press Done"
-        return ("Not learning right now", f"{le['name']}, {mm} seen. {why}", "bad") if n else (f"Ready to learn {le['name']}", "Enter the tower in all jump mode", "mid")
+        why = "Not while you're spectating" if i == "spectating" else f"Get back in the {'obby' if inf['lesson']['ti'] else 'tower'}, or press Done"
+        return ("Not learning right now", f"{le['name']}, {mm} seen. {why}", "bad") if n else (f"Ready to learn {le['name']}", "Play it from the beginning to the end" if inf["lesson"]["ti"] else "Enter the tower in all jump mode", "mid")
     if job["busy"]: return "Working on " + job["name"], f"{job['msg']}, {round(job['progress'] * 100)}%", "mid"
     if i == "practice":
         if idle: return "AFK", "The clock's paused until you move", "dim"
         r = inf["prun"]
         if r:
-            t = L.prac and L.prac["tower"]; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
+            t = L.prac and L.prac["tower"] or L.tw.tid; top = tops().get(t); f = lambda x: percent(100 * x / top) if top else S.part(t, x)
             F = r["fails"]; n = len(F); best = r["top"] is None or r["b"] > r["top"] + .5
             line = f"Best from here {f(max(r['top'], r['b']))}, {nth(r['n'] + 1)} run" if r["n"] else "First run from here"
             if n: q, to, cp = F[-1]; last = "used noclip" if to is None else "back to checkpoint" if cp else f"fell {percent(max(.05, 100 * (q - to) / top))}" if top else f"fell {round(q - to)}s"
             if r["over"] == "top": return f"Got to the top from {f(r['a'])}", f"{nth(r['n'] + 1)} run from here", "good", f"{n or 'No'} fail{'s' * (n != 1)}"
-            return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at floor {S.floor(S.db['towers'][t], q)}, {f(q)}: {last}" if n else "No fails"
+            return f"{'Last run' if r['over'] else 'Practice'}: {f(r['a'])} to {f(r['b'])}", line, "dim" if r["over"] else "good" if best and r["n"] else "mid", f"{n} fail{'s' * (n != 1)}, last at {S.stage(S.db['towers'][t], S.floor(S.db['towers'][t], q)).replace('Floor', 'floor')}, {f(q)}: {last}" if n else "No fails"
         if inf["untracked"] is not None: return inf["untracked"] or "Unknown tower", "No data for this tower yet", "bad"
-        t = L.prac and L.prac["tower"]; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
+        t = L.prac and L.prac["tower"] or L.tw.tid; return (f"Practicing {S.db['towers'][t]['name']}", "A run starts when you climb", "mid") if t else ("Practice", "Working out which tower this is", "mid")
     if i == "spectating": return "Spectating", "Nothing counts while you watch", "dim"
+    if i == "waiting" and L.tw.lost: return "Don't know this obby", "Pick it in Obby Tracker if it's a tiered you track", "dim"
     if i == "waiting": return "Not in a tower", "Saving your last run" if L.child is not None else "Go climb something", "dim"
     if i == "naming": return "New run", "Reading the tower's name", "mid"
     if i == "untaught": return L.unknown or "Unknown tower", "No data for this tower yet", "bad"
@@ -321,6 +330,7 @@ def post(path, b):
         do = b.get("do")
         if do == "start":
             if b.get("tower") and b["tower"] not in db["towers"]: raise ValueError("Unknown tower.")
+            if S.is_tiered(b.get("tower")): return L.lesson_start(b["tower"], None)
             if not b.get("tower") and not str(b.get("name") or "").strip(): raise ValueError("Give the new tower a name first.")
             if not b.get("tower") and not str(b.get("short") or "").strip(): raise ValueError("Fill in the short name too. It's what the game shows under the timer, like ToTW.")
             return L.lesson_start(b.get("tower") or None, {k: b.get(k) for k in ("name", "short", "difficulty", "floors")})
@@ -407,7 +417,7 @@ def post(path, b):
             if "go" in b: t["go"] = bool(b["go"])
             if "pun_auto" in b: S.remember(t["id"], "punishment from fails"); t["pun_auto"] = bool(b["pun_auto"])
             for k in ("name", "short"):
-                if k in b: t[k] = str(b[k])[:80]
+                if k in b and "floor" not in b: t[k] = str(b[k])[:80]
             if "difficulty" in b:
                 S.remember(t["id"], "tower difficulty"); t["difficulty"] = None if b["difficulty"] in (None, "") else min(20., max(.1, float(b["difficulty"])))
             if "floor" in b: S.set_floor(t["id"], int(b["floor"]), b)
@@ -426,6 +436,22 @@ def post(path, b):
             if "drop_net" in b: S.remember(t["id"], "removed net"); t["nets"].pop(int(b["drop_net"]))
             if "drop_skip" in b: t["skips"].pop(int(b["drop_skip"]))
             if "undo" in b: S.undo_last(t["id"])
+            if t.get("game") == "tiered":
+                if "tier" in b and "floor" not in b: S.remember(t["id"], "difficulty"); v = b["tier"]; t["tier"] = None if v in (None, "") else min(25.99, max(1., float(v))); t["difficulty"] = None if t["tier"] is None else tiered.to_tower(t["tier"]); t["est"] = "d"
+                elif "difficulty" in b: t["tier"] = None if t["difficulty"] is None else tiered.to_tier(t["difficulty"]); t["est"] = "t"
+                if "lower" in b: S.remember(t["id"], "falling lower"); t["lower"] = bool(b["lower"])
+                if "end" in b: S.remember(t["id"], "where it ends"); t["end"] = None if b["end"] is None else max(3., float(b["end"]))
+                if "delete" in b:
+                    if S.route(t["id"]).length or any(r["tower"] == t["id"] for r in db["runs"].values()): raise ValueError("That one has data.")
+                    del db["towers"][t["id"]]
+        elif path == "/api/tiered/add": return dict(id=S.new_tiered(b.get("name"), b.get("fps"), b.get("by"), b.get("stages"), b.get("tier")))
+        elif path == "/api/tiered/beat":
+            k = tiered.key(str(b["name"]))
+            if b.get("on"): db["beat"][k] = time.time()
+            else: db["beat"].pop(k, None)
+        elif path == "/api/tiered/here":
+            if b.get("id") and not (S.is_tiered(b["id"]) and S.ready(b["id"])): raise ValueError("Show it that obby first.")
+            L.tw.choose(b.get("id") or None)
         elif path == "/api/tower/new":
             S.new_tower(str(b["name"])[:80] or "New tower")
         elif path == "/api/settings":
@@ -435,6 +461,7 @@ def post(path, b):
                 elif k == "ov_size": db["settings"][k] = v if v in ("s", "m", "l") else "m"
                 elif k == "react_db": db["settings"][k] = min(0, max(-60, float(v)))
                 elif k in ("ov_x", "ov_y"): db["settings"][k] = None if v is None else int(v)
+                elif k == "rate": db["settings"][k] = "tower" if v == "tower" else "tier"
                 elif k == "theme": db["settings"][k] = re.sub(r"\W", "", str(v))[:20]
                 elif k == "title_font": db["settings"][k] = v if "/font/" + str(v) in FONTS else "ubuntu"
                 elif k in ("snd_pc", "snd_mic"): db["settings"][k] = str(v)[:200]
@@ -477,6 +504,7 @@ class H(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/scene/(\w+)", p)
             if m and m[1] in scenes():
                 with open(scenes()[m[1]], "rb") as f: return self.send(200, f.read(), "image/jpeg", [("Cache-Control", "max-age=864000")])
+            if p == "/api/tiered": return self.send(200, tiered.LIST)
             if p == "/api/tea": return self.send(200, badges.GAME)
             if p in FONTS:
                 with open(os.path.join(HERE, "scenes", FONTS[p]), "rb") as f: return self.send(200, f.read(), "font/" + FONTS[p].split(".")[1], [("Cache-Control", "max-age=864000")])
@@ -551,7 +579,7 @@ class H(BaseHTTPRequestHandler):
                     x = self.rfile.read(min(1 << 20, n))
                     if not x: raise ValueError("The upload stopped early.")
                     f.write(x); n -= len(x)
-            if q.get("teach"): teach({k: q.get(k, [""])[0] for k in ("tower", "short", "difficulty", "floors")} | dict(name=q.get("tname", [""])[0]), None, tmp, name, False)
+            if q.get("teach"): teach({k: q.get(k, [""])[0] for k in ("tower", "short", "difficulty", "floors", "run")} | dict(name=q.get("tname", [""])[0]), None, tmp, name, False)
             else: start(tmp, name, q.get("tower", [""])[0] or None, False)
             self.send(200, {})
         except ValueError as e:
@@ -611,7 +639,7 @@ def main(root=None, port=PORT, window=True, screen=None):
                     S.save()
         threading.Thread(target=older, daemon=True).start()
         threading.Thread(target=U.loop, args=(lambda: S.settings["auto_update"], lambda: not L.busy and not job["busy"]), daemon=True).start()
-        L.begin(); threading.Thread(target=B.loop, args=(lambda: [badges.TEA[k]["name"] for k in (badges.key(t["name"]) for t in S.db["towers"].values()) if k in badges.TEA],), daemon=True).start()
+        L.begin(); threading.Thread(target=B.loop, args=(lambda: [badges.TEA[k]["name"] for k in (badges.key(t["name"]) for t in S.db["towers"].values() if t.get("game") != "tiered") if k in badges.TEA],), daemon=True).start()
         if sys.platform == "win32" or os.environ.get("OBBY_OVERLAY"): threading.Thread(target=overlay_keeper, args=(port,), daemon=True).start()
         for f, a in ((desktop.shortcuts, (root, L.say)), (desktop.handover, (root, srv, L, S))): threading.Thread(target=f, args=a, daemon=True).start()
     if window: desktop.window()
