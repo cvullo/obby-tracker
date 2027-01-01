@@ -1,7 +1,7 @@
 """Local-only web server for the window. Listens on this computer and nowhere else."""
 import base64, json, os, re, shutil, sys, threading, time, traceback, urllib.parse as up, uuid, webbrowser, subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import audio, badges, brain, desktop, tiered, updater, vision
+from . import audio, badges, brain, desktop, map as maps, tiered, updater, vision
 from .live import Live
 from .store import Store, REASONS, DEFAULTS, QUALITY, FLAGS, ffmpeg
 
@@ -449,6 +449,9 @@ def post(path, b):
             k = tiered.key(str(b["name"]))
             if b.get("on"): db["beat"][k] = time.time()
             else: db["beat"].pop(k, None)
+        elif path == "/api/map/name":                   # kept by position: jump numbers can change as it learns more
+            t = db["towers"][b["tower"]]; at = round(float(b["at"]), 1); n = str(b.get("name") or "").strip()[:40]
+            t["jump_names"] = [x for x in t.get("jump_names", []) if abs(x["at"] - at) > .6] + ([dict(at=at, name=n)] if n else [])
         elif path == "/api/tiered/here":
             if b.get("id") and not (S.is_tiered(b["id"]) and S.ready(b["id"])): raise ValueError("Show it that obby first.")
             L.tw.choose(b.get("id") or None)
@@ -504,6 +507,15 @@ class H(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/scene/(\w+)", p)
             if m and m[1] in scenes():
                 with open(scenes()[m[1]], "rb") as f: return self.send(200, f.read(), "image/jpeg", [("Cache-Control", "max-age=864000")])
+            if p == "/map.js":
+                with open(os.path.join(HERE, "map.js"), "rb") as f: return self.send(200, f.read(), "text/javascript; charset=utf-8")
+            if p == "/api/map/geo":                         # what's been built of it in 3D so far
+                t = up.parse_qs(u.query).get("tower", [""])[0]; g = os.path.join(S.root, "routes", t + ".geo.json")
+                if t not in S.db["towers"] or not os.path.exists(g): return self.send(404, dict(error="Not built yet."))
+                with open(g, encoding="utf8") as f: return self.send(200, json.load(f))
+            if p == "/api/map":
+                t = up.parse_qs(u.query).get("tower", [""])[0]
+                return self.send(200, maps.build(S, t)) if t in S.db["towers"] else self.send(404, dict(error="Unknown tower."))
             if p == "/api/tiered": return self.send(200, tiered.LIST)
             if p == "/api/tea": return self.send(200, badges.GAME)
             if p in FONTS:

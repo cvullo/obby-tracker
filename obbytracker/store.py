@@ -407,6 +407,7 @@ class Store:
         for x in t["nets"]: x["at"] = [to(v) for v in x["at"]]; x["g"] = None
         if t["pb"]: t["pb"]["pos"] = to(t["pb"]["pos"])
         if t.get("end"): t["end"] = to(t["end"])
+        for x in t.get("jump_names", []): x["at"] = to(x["at"])
         t.pop("maybe", None); t["skips"] = [dict(x, a=to(x["a"]), b=to(x["b"])) for x in t.get("skips", []) if x["sure"]]
         t["ok_drops"] = [[to(a), to(b)] for a, b in t["ok_drops"]]; self.undo.pop(tid, None)
         for x in self.db["fails"].values():
