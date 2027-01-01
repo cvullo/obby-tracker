@@ -743,7 +743,7 @@ class Live:
                     else:
                         d = os.path.join(S.root, "recent"); os.makedirs(d, exist_ok=True); os.replace(p, os.path.join(d, ("" if meta else "bad_") + t[0]))
                         n = 0
-                        for i, x in enumerate(sorted((x for x in os.listdir(d) if not x.startswith("lesson_")), key=lambda x: -os.path.getmtime(os.path.join(d, x)))):
+                        for i, x in enumerate(sorted((x for x in os.listdir(d) if not x.startswith(("lesson_", "tier_"))), key=lambda x: -os.path.getmtime(os.path.join(d, x)))):
                             n += os.path.getsize(os.path.join(d, x))
                             if i and (i > 2 or n > 120e6): os.remove(os.path.join(d, x))
                 except OSError: pass

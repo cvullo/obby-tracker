@@ -2,7 +2,7 @@
 recognizing the obby itself. A run starts at the beginning and ends when you're back there, back at a checkpoint of yours, or at the end.
 
 Positions are seconds of clean climbing, the same as in towers. In the saved data a tiered is a tower whose game is "tiered" and whose floors are its stages."""
-import bisect, json, os, re, uuid
+import json, os, re, threading, uuid
 import numpy as np
 from . import tracker
 
@@ -12,6 +12,7 @@ DROP = 2.0              # losing less than this could just as well be a view tha
 GOT = 1.5               # a try has to get this far to be one
 SPAN = 4.0              # matches from the last few seconds have to agree with each other
 SAME = .99              # as in practice.py: a checkpoint puts you back at exactly the same picture
+TAPE = 900              # pictures in one of the files with the last runs, 3 minutes
 BLIND = 8.0             # climbing for longer than this without seeing anything it knows: who knows what happened there
 
 key = lambda s: re.sub(r"[\W_]", "", str(s).lower())
@@ -212,7 +213,7 @@ class Past:
 class Watch:
     """Live tracking in tiereds. L is the Live it belongs to. It takes over while there's no tower timer on screen"""
 
-    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.fresh()
+    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.tape = []; self.fresh()
 
     def fresh(self): self.tid = self.c = self.which = None; self.early = []; self.rest = None; self.since = None; self.lost = False
 
@@ -243,7 +244,8 @@ class Watch:
             self.p = dict(id=uuid.uuid4().hex[:8], tower=got, start=t, last=t, secs=0.0)
             L.clear(); L.tid = got; L.rest = self.rest
             for x in self.early[-25:-1]: self.take(x)
-        self.c.route = S.route(self.tid); self.take(f); p = self.p
+        self.c.route = S.route(self.tid); self.take(f); p = self.p; self.tape.append(f)
+        if len(self.tape) >= TAPE: self.keep()
         if self.c.learned and len(self.c.learned) >= 15: self.teach()
         if p["last"] - p.get("flushed", p["start"]) > 480: L.practice_flush(p)
         a = self.c.at[0] if self.c and self.c.at else self.p["start"]
@@ -282,6 +284,18 @@ class Watch:
                 S.db["practice"][p["id"]] = dict(id=p["id"], tower=tid, name=None, session=L.sid if S.db["sessions"].get(L.sid, {}).get("tower") == tid else None, start=round(p["start"], 1), length=round(max(p["secs"], r["length"]), 1), idle=[], afk=0.0); S.save()
             p["done"] = r; L.say("practice run", r["id"], f"{r['from']} to {r['best']}", r["end"], f"{r['length']}s")
 
+    def keep(self):
+        """The last few minutes of pictures go next to the last runs, so a mistake can be looked into. Only the newest few stay"""
+        fs, self.tape = self.tape, []; L = self.L; d = os.path.join(L.S.root, "recent")
+        if len(fs) < 50: return
+        keys = L.keys.part(fs[0]["t"] - 1, fs[-1]["t"] + 1) if L.keys else []; meta = dict(kind="tiered", tid=self.tid, keys=[[round(a, 3), b] for a, b in keys])
+        def go():
+            try:
+                os.makedirs(d, exist_ok=True); tracker.save_run(os.path.join(d, f"tier_{int(fs[0]['t'])}.npz"), fs, meta)
+                for x in sorted(x for x in os.listdir(d) if x.startswith("tier_"))[:-6]: os.remove(os.path.join(d, x))
+            except OSError as e: L.say("couldn't keep the last runs", e)
+        threading.Thread(target=go, daemon=True).start()
+
     def teach(self):
         V, self.c.learned = self.c.learned, []; self.L.practice_learn(self.p, V)
 
@@ -299,7 +313,7 @@ class Watch:
         L = self.L
         if self.tid:
             for e in self.c.leave(why): self.event(e)
-            self.teach(); self.p.get("learn") and L.practice_flush(self.p)
+            self.keep(); self.teach(); self.p.get("learn") and L.practice_flush(self.p)
             if L.sid in L.S.db["sessions"] and why != "cut": L.S.db["sessions"][L.sid]["open"] = False
             L.sid = None; L.clear()
         self.fresh()

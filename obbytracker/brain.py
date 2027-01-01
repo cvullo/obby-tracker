@@ -139,6 +139,7 @@ def job(root, path):
     ui = j.get("ui") or db.get("ui", 1); game = (db["towers"].get(j.get("tid")) or {}).get("game", "tea"); mode = db["settings"].get("keys", "auto")
     def read(start, length, t0, **k):
         r = moves.read(j["src"], start, length, ui=ui, game=game, **k)
+        if game == "tiered": x = typed(r, j["src"], t0, True); return x if x is not r else dict(r, keys=np.zeros((len(r["keys"]), 9), np.float32))      # no game key display there, so only the keyboard can tell
         return r if mode == "screen" else typed(r, j["src"], t0, mode == "keyboard")
     if j.get("practice"):                          # only the moments around your tries, the rest isn't needed
         for a, b in j["wins"]:
