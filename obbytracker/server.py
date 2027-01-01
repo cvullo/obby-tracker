@@ -169,11 +169,11 @@ def state():
     with S.lock:
         fails = S.fails_view(); floors = S.run_floors(); tw = {}
         for tid, t in S.db["towers"].items():
-            r = S.route(tid); sc = S.scale(tid); pb, hand, best = S.pb(tid); u = S.undo.get(tid)
+            r = S.route(tid); sc = S.scale(tid); pb, hand, best = S.pb(tid); 
             fl = [{**f, "auto": None if sc.auto[f["n"]] is None else round(sc.auto[f["n"]], 1), "worth": round(sc.value[f["n"]], 1),
                    "measured": sc.measured.get(f["n"]), "fails_n": sc.counts.get(f["n"], 0), "pun_now": sc.pun[f["n"]]} for f in t["floors"]]
             tw[tid] = {**t, "floors": fl, "length": round(r.length, 1), "own": round(r.own.end, 1), "guide": len(r.guide) > 0, "views": 0 if t.get("redo") else len(r.own) + len(r.guide), "redo": bool(t.get("redo")), "wrong": [] if t.get("redo") else S.wrong(tid),
-                       "name_mark": bool(t["name_mark"]), "ready": S.ready(tid), "pb": dict(pos=round(pb, 1), hand=hand, best=round(best, 1)), "undo": u[-1][0] if u else None,
+                       "name_mark": bool(t["name_mark"]), "ready": S.ready(tid), "pb": dict(pos=round(pb, 1), hand=hand, best=round(best, 1)), "undo": S.undo_text(tid), "home": S.home(tid), "change": next((c["what"] for c in reversed(S.changes) if tid in c["tids"]), None),
                        "pts": dict(starts=sc.starts, base=sc.base, rate=sc.rate, top=[sc.value[n] for n in sc.ns], total=sc.total)}
             tw[tid].pop("ok_drops"); tw[tid].pop("checked", None); tw[tid].pop("odd", None); tw[tid].pop("maybe", None); tw[tid].pop("spots")
         runs = {k: {**{a: b for a, b in r.items() if a != "line"}, "fl": floors[k], "line_n": len(r["line"])} for k, r in S.db["runs"].items()}
@@ -319,6 +319,24 @@ def leave():
     with S.lock: S.save(); os._exit(0)
 
 
+def calm(*tids):
+    """Nothing may be using their maps while those change hands"""
+    G = {i for t in tids for i in S.group(t)}; n = lambda t: bool(t) and t in G
+    if n(L.tid) or n(L.tw.tid) or n((L.prac or {}).get("tower")): raise ValueError("You're in it right now. Leave it first.")
+    if job["busy"] or n((L.lesson or {}).get("tid")): raise ValueError("It's being learned right now. Wait until that's done.")
+    if L.route_busy or L.child is not None: raise ValueError("It's still learning from your last run. Try again in a minute.")
+
+
+def new_ways(tids):
+    """Runs went to another version, so the ways you do a jump are counted again in both"""
+    from . import ways
+    try:
+        with S.lock: db = json.loads(json.dumps({k: S.db[k] for k in ("towers", "runs", "fails", "pruns")}))
+        lib = brain.Library(S.root); got = {t: ways.jumps(db, lib, t) for t in tids if t in db["towers"]}
+        with S.lock: S.db["ways"].update({t: v for t, v in got.items() if v or t in S.db["ways"]}); S.save()
+    except Exception as e: L.say("ways not counted again", repr(e))
+
+
 def post(path, b):
     db = S.db
     if path == "/api/analyze":
@@ -363,6 +381,10 @@ def post(path, b):
     if path == "/api/quit": threading.Thread(target=leave, daemon=True).start(); return
     if path == "/api/clip":                 # takes a while, so nothing else waits for it
         S.make_clip(b["id"]); return S.save()
+    if path == "/api/link" and b.get("to"): calm(b["id"], b["to"]); S.compare(b["id"], b["to"])        # slow, so it's done before the lock
+    if path == "/api/version":
+        x = db["sessions"].get(b["ids"][0]) or db["practice"].get(b["ids"][0]); to = x and (b.get("to") or S.is_tiered(x["tower"]) and S.version_at(x["tower"], b["fps"]))
+        if to: S.compare(x["tower"], to, False)
     with S.lock:
         if path == "/api/fail":
             f = db["fails"][b["id"]]; tw = db["towers"][f["tower"]]
@@ -375,6 +397,7 @@ def post(path, b):
                 if not f["ended"]:
                     if f["hidden"]: tw["ok_drops"].append(pair)
                     elif pair in tw["ok_drops"]: tw["ok_drops"].remove(pair)
+                    S.spread(tw["id"])
             if "spot_name" in b:
                 g = next((g for g in S.spots(f["tower"]) if any(x["id"] == f["id"] for x in g)), [f])
                 for x in g: tw["spots"].pop(x["id"], None)
@@ -405,7 +428,7 @@ def post(path, b):
                 x = S.falls(r)[int(b["i"])]
                 if x[2] is None: raise ValueError("Noclip ended that run. Use the button for that.")
                 if len(x) > 3: r["falls"].remove(x)
-                else: db["towers"][r["tower"]]["ok_drops"].append([x[1], x[2]])
+                else: db["towers"][r["tower"]]["ok_drops"].append([x[1], x[2]]); S.spread(r["tower"])
         elif path == "/api/run":
             if db["runs"][b["id"]]["end"] in ("live", "practice"): raise ValueError("That run can't be marked.")
             S.mark_win(b["id"], bool(b["win"]), "you")
@@ -441,22 +464,52 @@ def post(path, b):
                 elif "difficulty" in b: t["tier"] = None if t["difficulty"] is None else tiered.to_tier(t["difficulty"]); t["est"] = "t"
                 if "lower" in b: S.remember(t["id"], "falling lower"); t["lower"] = bool(b["lower"])
                 if "end" in b: S.remember(t["id"], "where it ends"); t["end"] = None if b["end"] is None else max(3., float(b["end"]))
-                if "delete" in b:
-                    if S.route(t["id"]).length or any(r["tower"] == t["id"] for r in db["runs"].values()): raise ValueError("That one has data.")
-                    del db["towers"][t["id"]]
-        elif path == "/api/tiered/add": return dict(id=S.new_tiered(b.get("name"), b.get("fps"), b.get("by"), b.get("stages"), b.get("tier")))
+                if "delete" in b: calm(t["id"]); S.take_off(t["id"]); return S.save()
+            if "undo" not in b: S.spread(t["id"])
+        elif path == "/api/tiered/add": return dict(id=S.new_tiered(b.get("name"), b.get("fps"), b.get("by"), b.get("stages"), b.get("tier"), b.get("link")))
+        elif path == "/api/link":                       # two that are the same obby
+            calm(b["id"], *([b["to"]] if b.get("to") else []))
+            if b.get("to"): S.connect(b["id"], b["to"])
+            else: S.separate(b["id"])
+        elif path == "/api/version":                    # the FPS a session was played at, or one run of it
+            x = db["sessions"].get(b["ids"][0]) or db["practice"].get(b["ids"][0]); was = x and x["tower"]; on = L.sid in b["ids"] or bool(L.tw.p and L.tw.p["id"] in b["ids"]); run = b.get("run")
+            if on and L.run and not L.run.get("tier") or L.prac and L.prac["id"] in b["ids"]: raise ValueError("You're still playing that. Change it when you're done.")
+            to = b.get("to"); had = set(db["towers"]); there = to or was and S.is_tiered(was) and S.version_at(was, b["fps"])
+            if on and not run and there and there in db["towers"] and S.home(there) != S.home(was): raise ValueError("You're still playing that. Change it when you're done.")
+            if to: S.move(b["ids"], to, run)
+            else: to = S.set_version(b["ids"], b["fps"], True, run)
+            if to != was:
+                for i in b["ids"]:
+                    if not run and i in db["sessions"]: db["sessions"][i]["told"] = True
+                L.tw.fps = None
+                if on and not run: L.tw.now_in(to, True)
+                threading.Thread(target=new_ways, args=([was, to],), daemon=True).start()
+            S.save(); return dict(id=to, name=db["towers"][to]["name"], new=to not in had)
+        elif path == "/api/undo":
+            c = next((c for c in reversed(S.changes) if b["id"] in c["tids"]), None)
+            if c and "moved" not in c["what"]: calm(*c["tids"])
+            S.change_back(b["id"]); now = L.tw.tid and db["sessions"].get(L.sid)
+            if now and now["tower"] != L.tw.tid: L.tw.now_in(now["tower"])
+            threading.Thread(target=new_ways, args=(c["tids"],), daemon=True).start()
         elif path == "/api/tiered/beat":
             k = tiered.key(str(b["name"]))
             if b.get("on"): db["beat"][k] = time.time()
             else: db["beat"].pop(k, None)
         elif path == "/api/map/name":                   # kept by position: jump numbers can change as it learns more
             t = db["towers"][b["tower"]]; at = round(float(b["at"]), 1); n = str(b.get("name") or "").strip()[:40]
-            t["jump_names"] = [x for x in t.get("jump_names", []) if abs(x["at"] - at) > .6] + ([dict(at=at, name=n)] if n else [])
+            t["jump_names"] = [x for x in t.get("jump_names", []) if abs(x["at"] - at) > .6] + ([dict(at=at, name=n)] if n else []); S.spread(t["id"])
         elif path == "/api/tiered/here":
             if b.get("id") and not (S.is_tiered(b["id"]) and S.ready(b["id"])): raise ValueError("Show it that obby first.")
             L.tw.choose(b.get("id") or None)
         elif path == "/api/tower/new":
-            S.new_tower(str(b["name"])[:80] or "New tower")
+            n = str(b.get("name") or "").strip()[:80]; o = b.get("link")
+            if not o: S.new_tower(n or "New tower")
+            else:                                       # the same tower in the other game: nothing to climb first
+                if o not in db["towers"] or S.is_tiered(o): raise ValueError("Unknown tower.")
+                if not n: raise ValueError("Give the new tower a name first.")
+                if any(badges.key(t["name"]) == badges.key(n) for t in db["towers"].values()): raise ValueError(f"You already have {n}.")
+                g = badges.TEA.get(badges.key(n)) or {}; i = S.new_tower(n, str(b.get("short") or "").strip()[:20], len(db["towers"][o]["floors"]), "ctt" if g.get("area") == 5 or "(CTT)" in n else "tea"); d = b.get("difficulty")
+                t = db["towers"][i]; t["difficulty"] = min(20., max(.1, float(d))) if d not in (None, "") else None; t["link"] = S.home(o); S.spread(t["link"]); S.save(); return dict(id=i)
         elif path == "/api/settings":
             for k, v in b.items():
                 if k == "folder": db["settings"][k] = str(v).strip().strip('"')
@@ -510,7 +563,7 @@ class H(BaseHTTPRequestHandler):
             if p == "/map.js":
                 with open(os.path.join(HERE, "map.js"), "rb") as f: return self.send(200, f.read(), "text/javascript; charset=utf-8")
             if p == "/api/map/geo":                         # what's been built of it in 3D so far
-                t = up.parse_qs(u.query).get("tower", [""])[0]; g = os.path.join(S.root, "routes", t + ".geo.json")
+                t = up.parse_qs(u.query).get("tower", [""])[0]; g = S.path_of(t, ".geo.json") if t in S.db["towers"] else ""
                 if t not in S.db["towers"] or not os.path.exists(g): return self.send(404, dict(error="Not built yet."))
                 with open(g, encoding="utf8") as f: return self.send(200, json.load(f))
             if p == "/api/map":

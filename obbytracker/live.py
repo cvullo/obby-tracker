@@ -752,11 +752,11 @@ class Live:
         S = self.S; tid, rid = j["tid"], j["rid"]; new = os.path.join(S.root, "routes", tid + ".new.npz")
         if tid not in S.db["towers"]: return
         if j.get("skip"): return self.say("didn't learn from", rid, j["skip"])
-        r = tracker.Route.load(new); r.guide = S.route(tid).guide
+        r = tracker.Route.load(new); r.guide = S.route(tid).guide; tid = S.db["runs"].get(rid, {}).get("tower", tid)      # its session could be in another version by now
         if S.is_tiered(tid): r.off = S.route(tid).off       # what it has seen of the start so far
         with S.lock:
-            S.routes[tid] = r; S.save_route(tid)
-            for q, f in (self.prac or {}).get("learn", []) if (self.prac or {}).get("tower") == tid else (): r.own.put(q, f)
+            S.put_route(tid, r)
+            for q, f in (self.prac or {}).get("learn", []) if (self.prac or {}).get("tower") in S.group(tid) else (): r.own.put(q, f)
             if rid in S.db["runs"]:
                 have = [f for f in S.db["fails"].values() if f["run"] == rid]
                 for x in j["fails"]:
@@ -778,8 +778,8 @@ def learn_job(root, path, rest):
     def pause():
         d = time.perf_counter() - mark[0]
         if rest and d > .02: time.sleep(d * rest); mark[0] = time.perf_counter()
-    fs, m = tracker.load_run(path); p = os.path.join(root, "routes", m["tid"] + ".npz")
-    r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route(); db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); tw = db["towers"].get(m["tid"]) or {}
+    fs, m = tracker.load_run(path); db = json.load(open(os.path.join(root, "data.json"), encoding="utf8")); tw = db["towers"].get(m["tid"]) or {}; p = os.path.join(root, "routes", (tw.get("link") or m["tid"]) + ".npz")
+    r = tracker.Route.load(p) if os.path.exists(p) else tracker.Route()
     if tw.get("redo"): return print(json.dumps(dict(m, skip="the tower is being redone")))
     if m.get("kind") == "ways":                          # new ways of doing jumps, from practice. Their positions are already known
         n = 0

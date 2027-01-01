@@ -332,7 +332,8 @@ def build(S, tid):
     with S.lock:
         tw = S.db["towers"][tid]; r = S.route(tid); tiered = tw.get("game") == "tiered"; m = max(len(r.own), len(r.guide))
         F = sorted((f["start"], f["n"]) for f in tw["floors"] if f["start"] is not None); names = {n: S.stage(tw, n) for _, n in F}
-        ids = [x["id"] for x in S.db["runs"].values() if x["tower"] == tid] + sorted({x["prac"] for x in S.db["pruns"].values() if x["tower"] == tid})
+        h = S.home(tid); G_ = S.group(tid)               # the way you move through it is the same in all that share the map
+        ids = [x["id"] for x in S.db["runs"].values() if x["tower"] in G_] + sorted({x["prac"] for x in S.db["pruns"].values() if x["tower"] in G_})
         rec = tuple((p, os.path.getmtime(p)) for i in ids for e in ("_*.npz", ".json") for p in sorted(glob.glob(os.path.join(S.root, "moves", glob.escape(i) + e))) if ".tmp" not in p and os.path.exists(p))
         key = (id(r), len(r.own), len(r.guide), len(r.links), round(r.length, 2), tuple(F), rec); full = (key, S.version); old = _done.get((S.root, tid))
         if old and old[0] == full: return old[1]
@@ -341,12 +342,12 @@ def build(S, tid):
     starts = [s for s, _ in F]; num = lambda p: F[max(0, bisect.bisect_right(starts, p + 1e-6) - 1)][1] if F else 1
     if not V: out["floors"] = [dict(n=n, a=round(a, 1), b=round(b, 1)) for (a, n), b in zip(F, starts[1:])]; return out
     with _busy:                                          # two pages asking at once would do all of it twice
-        have = _shape.get((S.root, tid))
+        have = _shape.get((S.root, h))
         if not have or have[0] != key:
             if len(_turns) > 40000: _turns.clear()
             G = shape(V, passes(S.root, ids), starts, _turns); title = lambda p: names.get(num(p)) or f"Floor {num(p)}"
             G["path"] = path(G, not tiered); G["odd"] = odd(V, starts, title, 1 if tiered else 3.5); G["pics"] = choose(G["jumps"], X); G["r"] = r      # keeps the route, so its id can't be given to another one
-            have = _shape[S.root, tid] = (key, G)
+            have = _shape[S.root, h] = (key, G)
     G = have[1]; L = G["L"]; src = G["src"]
     with S.lock:
         old = S.version; fails = [f for f in S.fails_view() if f["tower"] == tid and not f["hidden"]]

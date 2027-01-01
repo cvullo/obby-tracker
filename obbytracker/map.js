@@ -29,9 +29,9 @@ document.head.append(Object.assign(document.createElement('style'),{textContent:
 // what is shown right now. None of this is lost when the page redraws
 let D=null,dTw='',dSig='',busy='',bad='',fl=0,sel=-1,top2=false,sx=0,frac=null,more=false,lastH=0,focus_=null,J=[],P=[],flat=false;
 const el=(t,c,h='')=>{const x=document.createElement(t);if(c)x.className=c;x.innerHTML=h;return x},set=(x,h)=>{if(x._h===h)return false;x._h=h;x.innerHTML=h;return true},clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-const root=el('div'),head=el('div','row mph'),pick_=el('div','mpf'),grid=el('div','mpg'),left=el('div','mpl'),box=el('div','mpc'),cv=el('canvas'),tools=el('div','mpt'),note=el('div','mpn'),strip_=el('div','mps'),panel=el('section','slab mpp'),glitch=el('section','slab mpd'),msg=el('div');
+const root=el('div'),head=el('div','row mph'),shared_=el('div'),pick_=el('div','mpf'),grid=el('div','mpg'),left=el('div','mpl'),box=el('div','mpc'),cv=el('canvas'),tools=el('div','mpt'),note=el('div','mpn'),strip_=el('div','mps'),panel=el('section','slab mpp'),glitch=el('section','slab mpd'),msg=el('div');
 cv.tabIndex=0;cv.setAttribute('role','img');strip_.setAttribute('aria-label','Jumps');pick_.setAttribute('role','group');
-box.append(cv,tools);left.append(box,note,strip_,glitch);grid.append(left,panel);root.append(head,msg,pick_,grid);
+box.append(cv,tools);left.append(box,note,strip_,glitch);grid.append(left,panel);root.append(head,shared_,msg,pick_,grid);
 const g=cv.getContext('2d');
 
 // -- data
@@ -242,7 +242,7 @@ ${!fs.length?`<p class="sub" style="margin-top:12px">${j.reached?'You haven\'t f
 <h4>Clips</h4>${cl.length?`<div class="mpk">${cl.slice(0,more?99:4).map(f=>`<button class="pv" data-mpf="${f.id}" data-mpl="${cl.map(f=>f.id)}" data-clip="${e(f.clip)}" aria-label="Open the clip from ${dshort(f.when)}, ${clk(f.when)}">${still(f)}${badge(f.weight)}<span class="ln">${dshort(f.when)}</span></button>`).join('')}</div>`:'<p class="sub">No clips here.</p>'}`}`}
 function strips(){const L=shown(),p=pbAt(),t=T();let f=L[0]?.floor;return L.map(j=>{const i=J.indexOf(j),n=j.fails.length,w=Math.min(W(j)||1,250),hr=j.floor!=f?'<hr>':'',u=pic(j.pic);f=j.floor;return `${hr}<button data-mpj="${i}" aria-pressed="${i==sel}"class="${n?'h':''}${j.sure?'':' pt'}" style="--c:${fcol(t,j.floor)};${n?`--h:${col(w)};--hi:${lum(w)>125?'#17130a':'#fff'}`:''}" aria-label="${e(jf(j))}, ${n?pl(n,'fail'):'no fails'}"><img alt="" ${seenP.has(u)?'src':'data-src'}="${u}"><b>${e(j.name||j.k)}</b>${i==p?'<u>PB</u>':odd_(j)?'<u class="q">?</u>':''}<small>${n?pl(n,'fail'):'No fails'}</small></button>`}).join('')}
 function paint(){if(!root.isConnected)return;const t=T(),ok=D&&dTw==tw;fetch_();
-set(head,`<h2>Map</h2><span class="sp"></span>${ok&&J.length?'<button data-mpwalk="1">Walk through</button>':''}${ok&&J.some(j=>j.fails.length)?'<button data-mpworst="1" class="go">Worst jump</button>':''}`);
+set(head,`<h2>Map</h2><span class="sp"></span>${ok&&J.length?'<button data-mpwalk="1">Walk through</button>':''}${ok&&J.some(j=>j.fails.length)?'<button data-mpworst="1" class="go">Worst jump</button>':''}`);set(shared_,lnk(t));shared_.hidden=!shared_._h;
 set(msg,ok?'':bad?`<div class="ask"><span>The map couldn't be loaded.</span><span class="sp"></span><button data-mpagain="1">Try again</button></div>`:'<p class="sub">Loading</p>');pick_.hidden=grid.hidden=!ok;if(!ok)return;
 sync();const F_=floors(),cnt=L=>L.reduce((a,j)=>a+j.fails.length,0),n_=n=>n?pl(n,'fail'):'No fails';pick_.hidden=F_.length<2;
 set(pick_,F_.length<2?'':`<button data-mpfl="0" aria-pressed="${!fl}" style="--c:var(--pl);--i:var(--ink)"><b>Whole ${isT(t)?'obby':'tower'}</b><small>${n_(cnt(J))}</small></button>`+F_.map(f=>{const c=hexOf(t,f.n);return `<button data-mpfl="${f.n}" aria-pressed="${fl==f.n}" style="--c:${c};--i:${inkOn(c)}"><b>${e(fn(t,f.n))}</b><small>${n_(cnt(J.filter(j=>j.floor==f.n)))}</small></button>`}).join(''));

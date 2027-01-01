@@ -43,6 +43,11 @@ def rated(name, fps):
     d = round(e["d"] + ease(e["fps"]) - ease(fps), 2); return to_tier(d), d, "td"
 
 
+def eased(d, a, b):
+    """How hard something rated d at a FPS is at b FPS"""
+    ease = lambda f: LIST["drop"] * (max(60, min(f or 60, 144)) - 60) / 84; return round(d + ease(a) - ease(b), 2)
+
+
 def agree(a, b):
     """Could you have been at a and then at b? (time, position)"""
     dt, dq = b[0] - a[0], b[1] - a[1]; return -1.2 <= dq <= 2.2 * dt + 1.5
@@ -242,11 +247,11 @@ class Past:
 class Watch:
     """Live tracking in tiereds. L is the Live it belongs to. It takes over while there's no tower timer on screen"""
 
-    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.tape = []; self.n = 0; self.fresh()
+    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.tape = []; self.n = 0; self.fps = None; self.fresh()
 
-    def fresh(self): self.tid = self.c = self.which = None; self.early = []; self.rest = None; self.since = None; self.lost = False
+    def fresh(self): self.tid = self.c = self.which = None; self.early = []; self.rest = None; self.since = None; self.lost = self.told = False
 
-    def mine(self): S = self.L.S; return [t for t in S.of("tiered") if S.ready(t)]
+    def mine(self): S = self.L.S; return list({S.home(t): t for t in S.of("tiered") if S.ready(t)}.values())       # two that share a map look the same, so one of them is enough
 
     @property
     def lesson(self): le = self.L.lesson; return bool(le and self.L.S.is_tiered(le["tid"]))
@@ -263,6 +268,26 @@ class Watch:
         """You said which one it is"""
         self.over(); self.pick = tid; self.L.say("told it's", tid and self.L.S.db["towers"][tid]["name"])
 
+    def version(self, fps):
+        """You're playing at this FPS, measured while you play. Call it as often as you like: it only does something when that's another version than the one
+        it's counting for, and then the session goes there and this goes on in it. -> the obby it's in now"""
+        from .links import usual
+        L, S = self.L, self.L.S; self.fps = fps = usual(fps)
+        if not self.tid or self.told: return self.tid
+        with S.lock:
+            to = S.version_at(self.tid, fps)
+            if to and S.home(to) != S.home(self.tid): return self.tid       # with a map of its own it has to recognize that one by itself
+            if S.db["sessions"].get(L.sid, {}).get("tower") == self.tid: to = S.set_version(L.sid, fps)
+            elif self.p["id"] in S.db["practice"]: to = S.set_version(self.p["id"], fps)
+            else: to = to or S.version_make(self.tid, fps)
+            return self.now_in(to)
+
+    def now_in(self, to, told=False):
+        """The session going on is in another version now, with the same map. told: you said so"""
+        L = self.L; self.told = self.told or told
+        if self.tid and to != self.tid: L.say("now in", L.S.db["towers"][to]["name"]); self.tid = self.p["tower"] = L.tid = to; self.pick = self.pick and to
+        return to
+
     def step(self, t, f):
         L, S = self.L, self.L.S
         if self.lesson: L.status = "practice"; L.timer = None; L.lesson_add(f); return
@@ -273,6 +298,7 @@ class Watch:
             if not got:
                 if f["idle"]: self.since += .2
                 self.lost = t - self.since > 25; L.status = "waiting"; L.timer = None; return
+            if not self.pick: got = S.which(got, self.fps)
             self.tid = got; self.lost = False; self.c = S.climb(got, 16 if self.pick else tracker.SURE); L.say("in", S.db["towers"][got]["name"], "picked" if self.pick else "recognized")
             self.p = dict(id=uuid.uuid4().hex[:8], tower=got, start=t, last=t, secs=0.0)
             L.clear(); L.tid = got; L.rest = self.rest
