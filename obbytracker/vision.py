@@ -617,10 +617,13 @@ def tool_out(f):
 
 def look(frame, layout, plain=False):
     """Everything needed from one picture. A thumbnail is only kept for one in five (about one a second).
-    plain: not in one of the towers. The chat is left out there, in a small obby it would be most of what there is to recognize"""
+    plain: not in one of the towers. The chat is left out there, in a small obby it would be most of what there is to recognize.
+    2: it knows which obby this is, so a timer is only looked for at the size it had last"""
     global _looked
     _looked += 1
-    hud, timer = layout(frame); w = view1080(frame); v = small_view(w); u = layout.hud(frame); ctt = game() == "ctt"
+    if plain == 2: hud = layout.cut(frame, layout.scale); timer = read_timer(hud)
+    else: hud, timer = layout(frame)
+    w = view1080(frame); v = small_view(w); u = layout.hud(frame); ctt = game() == "ctt"
     if plain and timer is None:
         blue = (_sure if tools(hud) else None) if ctt else blue_text(u); jpg = thumb_small(v) if _looked % 5 == 1 else b""; v[:135, :175] = 0
         return dict(timer=None, watch=False, game=None, strip=None, feat=fingerprint_small(v), go=None, blue=blue, clip=False, tool=tool_out(w), jpg=jpg)

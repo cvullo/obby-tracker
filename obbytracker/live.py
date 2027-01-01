@@ -250,7 +250,7 @@ class Live:
                 if not self.feed: time.sleep(.3); continue
                 x = self.feed.take()
                 if x is None: self.reactions(); self.due_clips(); continue
-                t0 = time.perf_counter(); vision.ME[:] = self.me(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay, self.tw.on(x[0])); fails = 0; self.error = None
+                t0 = time.perf_counter(); vision.ME[:] = self.me(); f = vision.look(cv2.cvtColor(x[1], cv2.COLOR_BGRA2BGR), self.lay, self.tw.look(x[0])); fails = 0; self.error = None
                 if f["go"] is None and self.keys: f["go"] = self.keys.moving(x[0])
                 if self.lay.seen == 5 and abs(self.lay.scale - S.db.get("ui", 1)) > .004:
                     self.say("the game's text is", round(self.lay.scale, 3), "times as big, window", self.win)

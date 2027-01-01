@@ -213,7 +213,7 @@ class Past:
 class Watch:
     """Live tracking in tiereds. L is the Live it belongs to. It takes over while there's no tower timer on screen"""
 
-    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.tape = []; self.fresh()
+    def __init__(self, L): self.L = L; self.pick = None; self.clock = 0.0; self.p = None; self.tape = []; self.n = 0; self.fresh()
 
     def fresh(self): self.tid = self.c = self.which = None; self.early = []; self.rest = None; self.since = None; self.lost = False
 
@@ -225,6 +225,10 @@ class Watch:
     def on(self, t):
         """Is it this one's turn? t: now"""
         L = self.L; return t - self.clock > 5 and not (L.run and not L.run.get("tier")) and not L.prac and (self.lesson or not L.lesson and bool(self.mine()))
+
+    def look(self, t):
+        """How vision.look should see this picture. Looking for a timer at every size costs as much as all the rest, so in an obby it knows that's only done every few seconds"""
+        self.n += 1; return 0 if not self.on(t) else 2 if self.tid and self.n % 15 else 1
 
     def choose(self, tid):
         """You said which one it is"""
