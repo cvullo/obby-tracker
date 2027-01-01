@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STEP_S = 0.2
 DARK = 32               # out of 255
 _orb = _clahe = None
+# your character stands in the middle. It looks different for everyone and isn't part of the place, so its details don't count
+_YOU = np.full((375, 740), 255, np.uint8); cv2.ellipse(_YOU, (410, 262), (70, 112), 0, 0, 360, 0, -1)
 
 
 def _tools():
@@ -40,7 +42,7 @@ def fingerprint_small(v):
     g = v if v.ndim == 2 else cv2.cvtColor(v, cv2.COLOR_BGR2GRAY); top = float(np.partition(g[::6, ::6].ravel(), -390)[-390])      # one in twenty is brighter
     if top < DARK: g = np.clip(cv2.GaussianBlur(g.astype(np.float32), (0, 0), .8) * (120 / max(4., top)), 0, 255).astype(np.uint8)      # nearly black: smooth the speckle and turn up the light, or there's nothing to go by
     g = clahe.apply(g)
-    k, d = orb.detectAndCompute(g, None)
+    k, d = orb.detectAndCompute(g, _YOU)
     th = cv2.resize(g, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
     th -= cv2.GaussianBlur(th, (0, 0), 6)
     th /= np.linalg.norm(th) + 1e-6

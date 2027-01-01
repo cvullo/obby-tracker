@@ -13,6 +13,7 @@ REDO_S = 3.4            # seconds before you're back where you were. Netted jump
 SURE = 22               # matching details needed to trust a match when learning
 PER_BIN = 3             # views remembered per half second of route
 PLAYED = 8, 3.0         # places and seconds of climbing it has to recognize before a fall can be a fail
+ALONE = 10.0            # in an all jump, climbing this long without seeing anything from before means you aren't where it thinks
 AFK = 10.0              # doing nothing for longer than this isn't playing
 LOST = 6.0              # on ground it knows, nothing looks strange for this long unless you fell
 PACE = 2.2, 8.0        # nobody gets up faster than this many seconds of climb per second, plus a bit
@@ -457,8 +458,29 @@ def _learn(route, fs, died, pause, path=None):
 def one_climb(fs, tick=None):
     """An all jump video, with every try that ended in going back to a checkpoint cut out. -> indexes of the views to keep, in order, and the number of times you went back.
     Every view is a step on from the one before, unless it shows a place that was already there: then it goes on from that place.
-    Falls and failed tries end up as side branches. The branch that got furthest is the climb."""
-    seen, up, depth, src = Views(), [], [], []; hits, back = [], 0; cur = -1; step = float(np.median(np.diff([f["t"] for f in fs]))); gap = max(2, int(1.0 / step))
+    Falls and failed tries end up as side branches. The branch that got furthest is the climb.
+    A checkpoint puts you back up without climbing there again, and the jumps after it can all be new. So when a climb goes on for a while from
+    far below without coming past anything in between, it's joined on where you were before the fall instead of where you fell to."""
+    moved, far = [], int(round(ALONE / max(.05, float(np.median(np.diff([f["t"] for f in fs]))))))
+    def above(k):                                     # the way down from there
+        out = set()
+        while k >= 0: out.add(k); k = up[k]
+        return out
+    def shift(root, to):                              # hang a branch somewhere else
+        d = depth[to] + 1 - depth[root]; up[root] = to; kids = {root}; depth[root] += d
+        for k in range(root + 1, len(up)):
+            if up[k] in kids: kids.add(k); depth[k] += d
+    def join():
+        """Does where you are now hang too low? Then hang it on the top"""
+        nonlocal top, trunk
+        k, root = cur, -1
+        while k >= 0 and k not in trunk: root, k = k, up[k]
+        if root < 0 or k < 0 or depth[cur] - depth[k] < far or depth[top] - depth[k] < far or depth[cur] > depth[top]: return
+        way = []; x = cur                               # what you climbed since. It starts with the fall and looking around, until the checkpoint put you back
+        while x != k: way.append(x); x = up[x]
+        way = way[::-1]; n = min(len(way) - 1, far); like = [float(seen.feats[a].thumb @ seen.feats[b].thumb) for a, b in zip([k] + way, way[:n])]; cut = int(np.argmin(like)) if like else 0
+        moved.append((way[cut], up[way[cut]], depth[top], depth[k])); shift(way[cut], top); top = cur; trunk = above(top)
+    top, trunk = -1, set(); seen, up, depth, src = Views(), [], [], []; hits, back = [], 0; cur = -1; step = float(np.median(np.diff([f["t"] for f in fs]))); gap = max(2, int(1.0 / step))
     for i, f in enumerate(fs):
         if tick and i % 10 == 0: tick(i / len(fs))
         p = Probe(f["feat"]); m = None; n = len(src)
@@ -470,10 +492,19 @@ def one_climb(fs, tick=None):
         if m is not None:
             hits = [h for h in hits if i - h[0] <= 6] + [(i, m)]
             if sum(abs((depth[m] - depth[a]) - (i - b)) <= 5 for b, a in hits) >= 3:
-                if depth[cur] - depth[m] > 3 or depth[m] - depth[cur] > 8: back += 1
+                if depth[cur] - depth[m] > 3 or depth[m] - depth[cur] > 8:
+                    back += 1; late = [k for k in range(len(src) - 1, max(-1, len(src) - 8), -1) if src[k] >= hits[0][0]]      # the last few views were already from down there
+                    while top in late: top = up[top]
+                    for k in late: up[k] = m if m < k else up[k]; depth[k] = depth[m] + 1 if m < k else depth[k]
+                    if late: trunk = above(top)
+                while moved and m < moved[-1][0] and m in trunk and moved[-1][3] + 5 < depth[m] < moved[-1][2] - 15 and len(up) - moved[-1][0] < 3 * far:      # you were climbing back up after all
+                    a, b, _, _ = moved.pop(); shift(a, b); top = int(np.argmax(depth)); trunk = above(top)
                 cur = m; continue
         elif hits and i - hits[-1][0] > 6: hits = []
         seen.put(n * step, f["feat"]); up.append(cur); depth.append(depth[cur] + 1 if cur >= 0 else 0); src.append(i); cur = n
+        if top < 0 or up[n] == top: top = n; trunk.add(n)
+        elif depth[n] > depth[top]: top = n; trunk = above(n)
+        elif n % 3 == 0: join()
     k = int(np.argmax(depth)); path = []
     while k >= 0: path.append(src[k]); k = up[k]
     return path[::-1], back
