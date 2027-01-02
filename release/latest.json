@@ -1,7 +1,7 @@
 {
- "version": "0.40",
- "build": 34,
- "file": "Obby-Tracker-b34.zip",
- "sha256": "17678024630547207ada5904f40732f16120333e37e927a7bc8522b5544e44f5",
- "notes": "- Towers with similar or unknown floor colors work better. It no longer needs the colors to tell a skip from messed up tower data\n- New ground past what it knows only gets learned once a second run climbs the same way, so one fall can't mess up a tower's data. All jumps still count right away\n- CTT towers use their floor colors, for the 28 that have them"
+ "version": "0.5",
+ "build": 35,
+ "file": "Obby-Tracker-b35.zip",
+ "sha256": "d3309e7544eeb2ebdf93ee05b00babda07ca828de9e820fb3de5c6cc7a517a4f",
+ "notes": "- Map page: your tower in 3D with every jump, your fails on them, pictures, reasons and clips. Direction and height are guesses and might not be very accurate\n- Tiered obbies: a list with difficulties, adding your own, and tracking without a timer. Falls on the first jumps count too\n- Sessions can be moved to another FPS\n- Obby data page\n- All jumps with a fall and a checkpoint keep every floor\n- Importance numbers are as big as the fail"
 }
