@@ -2,7 +2,7 @@
 
 The way you walked comes from your own keys and camera turns (16 studs a second, in the direction you pressed), and where nobody pressed
 anything from the learned pictures, see shaft.py. Nothing on the screen says how high you are, so every floor of a tower is taken as equally high."""
-import bisect, glob, os, threading, zlib
+import bisect, glob, os, threading
 import cv2, numpy as np
 from . import brain, guess, shaft
 from .guess import HZ, W, A, S as BACK, D, SPACE
@@ -147,7 +147,7 @@ def jumps(L, P, src, starts):
     return out
 
 
-def path(G, X, floors, count, tower, pics, links):
+def path(G, V, floors, count, tower, links):
     """floors: [(start, number)] of a tower, count: how many it has -> (the way you go, the walls around it or None)"""
     L = G["L"]; marks = []
     if tower:
@@ -155,7 +155,7 @@ def path(G, X, floors, count, tower, pics, links):
         if n >= count: end = n * T
         else: one = a / (n - 1) if n > 1 else 60.0; end = (n - 1 + min(count - n + 1, max(.1, (L - a) / one))) * T      # not all of it is marked: as if the rest went as fast
         marks = sorted({max(0.0, a): h for a, h in marks}.items()); marks = [(0.0, 0.0)] * (marks[0][0] > .3) + marks + [(L, end)]
-    P, W, _ = shaft.solve(L, G, X, marks, tower, pics, links, CELL); i = np.arange(0, int(L / .2) + 2) * .2; i = np.append(i[i < L - .05], L); p = np.stack([np.interp(i, P, W[:, k]) for k in range(3)], 1); p = smooth(p, 1.5)
+    P, W = shaft.solve(L, G, V, marks, tower, links, CELL, [a for a, _ in floors]); i = np.arange(0, int(L / .2) + 2) * .2; i = np.append(i[i < L - .05], L); p = np.stack([np.interp(i, P, W[:, k]) for k in range(3)], 1); p = smooth(p, 1.5)
     if tower: p[:, :2] = np.clip(p[:, :2], -shaft.HALF, shaft.HALF)
     o = p[0].copy(); p = p - o; k = np.arange(0, len(i), 2); k = k if k[-1] == len(i) - 1 else np.append(k, len(i) - 1); frame = None
     if tower: w = shaft.HALF + 1.5; lo = np.array([marks[0][1]] + [h for _, h in marks[1:]]) - o[2]; frame = {**{n: round(float(v), 1) for n, v in zip(("x0", "z0", "x1", "z1"), (-w - o[0], -w - o[1], w - o[0], w - o[1]))}, "floors": [[round(float(a), 1) + 0.0, round(float(b), 1)] for a, b in zip(lo, lo[1:])]}
@@ -350,10 +350,10 @@ def build(S, tid, read=True):
         have = _shape.get((S.root, h))
         if not have or have[0] != key:
             if len(_turns) > 40000: _turns.clear()
-            pics, links = shaft.load(S.root, h); C = [(p, zlib.crc32(j)) for p, j in X]; new = sum(c not in pics for _, c in C); G = shape(V, passes(S.root, ids), starts, _turns, new < .3 * len(C)); G["new"] = new; title = lambda p: names.get(num(p)) or f"Floor {num(p)}"
-            G["path"], G["frame"] = path(G, C, F, len(tw["floors"]), not tiered, pics, links); G["odd"] = odd(V, starts, title, 1 if tiered else 3.5); G["pics"] = choose(G["jumps"], X); G["r"] = r      # keeps the route, so its id can't be given to another one
+            links = shaft.load(S.root, h); C = [(p, shaft.mark(f)) for p, f, _ in V]; W_ = shaft.want(C, starts); new = sum(w not in links for w in W_); G = shape(V, passes(S.root, ids), starts, _turns, new < .5 * len(W_)); G["new"] = new; title = lambda p: names.get(num(p)) or f"Floor {num(p)}"
+            G["path"], G["frame"] = path(G, C, F, len(tw["floors"]), not tiered, links); G["odd"] = odd(V, starts, title, 1 if tiered else 3.5); G["pics"] = choose(G["jumps"], X); G["r"] = r      # keeps the route, so its id can't be given to another one
             have = _shape[S.root, h] = (key, G)
-    if read and have[1]["new"]: shaft.start(S, h)
+    if read and have[1]["new"]: shaft.start(S, h, starts)
     G = have[1]; L = G["L"]; src = G["src"]
     with S.lock:
         old = S.version; fails = [f for f in S.fails_view() if f["tower"] == tid and not f["hidden"]]
